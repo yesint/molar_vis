@@ -336,7 +336,7 @@ fn compute_hit(in: VsOut) -> Hit {
     lit = apply_outline(lit, normal, view_dir, in.mat);
 
     let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
-    return Hit(hit, select(apply_fog(lit, hit.z), lit, unfogged), base_color.a * select(fog_alpha(hit.z), 1.0, unfogged), clip.z / clip.w, hit.z, normal, view_dir);
+    return Hit(hit, select(apply_fog(lit, hit.z), lit, unfogged), base_color.a, clip.z / clip.w, hit.z, normal, view_dir);
 }
 
 // Additive cyan "rim glow" for the active (pending) selection (see sphere.wgsl).
@@ -364,7 +364,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
     var out: OpaqueOut;
     out.depth = hit.depth;
     out.color = vec4<f32>(hit.color, hit.alpha);
-    out.normal = vec4<f32>(hit.normal, material_effects(in.mat));
+    out.normal = vec4<f32>(hit.normal, normal_tag(in.mat));
     return out;
 }
 
@@ -378,11 +378,12 @@ struct OitOut {
 fn fs_oit(in: VsOut) -> OitOut {
     let hit = compute_hit(in);
     if (envelope_hidden(hit.position, in.instance, true)) { discard; }
-    let w = oit_weight(hit.eye_z, hit.alpha);
+    let a = hit.alpha * select(fog_alpha(hit.eye_z), 1.0, material_kind(in.mat) == MATERIAL_FLAT_OUTLINE);
+    let w = oit_weight(hit.eye_z, a);
     var out: OitOut;
     out.depth = hit.depth;
-    out.accum = vec4<f32>(hit.color * hit.alpha, hit.alpha) * w;
-    out.reveal = hit.alpha;
+    out.accum = vec4<f32>(hit.color * a, a) * w;
+    out.reveal = a;
     return out;
 }
 

@@ -46,7 +46,7 @@ struct OpaqueOut {
 fn fs_main(in: VsOut) -> OpaqueOut {
     if dot(in.uv, in.uv) > 1.0 { discard; }
     var out: OpaqueOut;
-    out.color = vec4<f32>(color(in), in.color.a * depth_cue_alpha(-in.eye_z, camera.cue, camera.fog_color));
+    out.color = vec4<f32>(color(in), in.color.a);
     out.normal = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     return out;
 }

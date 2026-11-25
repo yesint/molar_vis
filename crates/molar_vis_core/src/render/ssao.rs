@@ -20,11 +20,17 @@ pub struct SsaoUniform {
     pub misc: [f32; 4],
     /// `[strength, bias, enabled, _]` for the cast-shadow test.
     pub shadow_params: [f32; 4],
+    /// Depth-cue `[near, far, strength, mode]`, as in `CameraUniform::cue`.
+    pub cue: [f32; 4],
+    /// `[transparent-background fog fade (1/0), _, _, _]`.
+    pub fog: [f32; 4],
 }
 
 impl SsaoUniform {
     /// `ao` is `[radius, bias, strength, enabled]`, `shadow` is `[strength, bias,
-    /// enabled, _]` (enables handled by the caller / shader).
+    /// enabled, _]` (enables handled by the caller / shader). `cue` is the depth cue;
+    /// `fog_fade` makes the pass fade coverage by it (transparent background).
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         proj: Mat4,
         perspective: bool,
@@ -33,6 +39,8 @@ impl SsaoUniform {
         shadow: [f32; 4],
         render_size: [u32; 2],
         shadow_texel: f32,
+        cue: [f32; 4],
+        fog_fade: bool,
     ) -> Self {
         Self {
             proj: proj.to_cols_array_2d(),
@@ -41,6 +49,8 @@ impl SsaoUniform {
             params: [ao[0], ao[1], ao[2], if perspective { 1.0 } else { 0.0 }],
             misc: [render_size[0] as f32, render_size[1] as f32, shadow_texel, ao[3]],
             shadow_params: shadow,
+            cue,
+            fog: [if fog_fade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -135,10 +145,10 @@ pub(super) fn build_pipeline_with_source(
             dst_factor: wgpu::BlendFactor::Src,
             operation: wgpu::BlendOperation::Add,
         },
-        // keep the destination alpha unchanged
+        // alpha = dst × src.a (src.a = fog fade over a transparent background, else 1)
         alpha: wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::SrcAlpha,
             operation: wgpu::BlendOperation::Add,
         },
     };

@@ -165,7 +165,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
     if outside_line(in) { discard; }
     var out: OpaqueOut;
     let color = line_color(in);
-    out.color = vec4<f32>(apply_fog(color.rgb, line_eye_z(in)), color.a * fog_alpha(line_eye_z(in)));
+    out.color = vec4<f32>(apply_fog(color.rgb, line_eye_z(in)), color.a);
     out.depth = line_depth(in);
     out.normal = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     return out;

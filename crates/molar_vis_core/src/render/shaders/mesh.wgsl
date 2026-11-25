@@ -102,7 +102,7 @@ fn shade(in: VsOut) -> vec4<f32> {
     var lit = shade_material(in.color.rgb, n, view_dir, unpack_mat(in.mat), true, in.mat);
     lit = apply_outline(lit, n, view_dir, in.mat);
     let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
-    return vec4<f32>(select(apply_fog(lit, in.view_pos.z), lit, unfogged), in.color.a * select(fog_alpha(in.view_pos.z), 1.0, unfogged));
+    return vec4<f32>(select(apply_fog(lit, in.view_pos.z), lit, unfogged), in.color.a);
 }
 
 struct OpaqueOut {
@@ -131,7 +131,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
     if (dot(n, view_dir) < 0.0) { n = -n; }
     var out: OpaqueOut;
     out.color = shade(in);
-    out.normal = vec4<f32>(n, material_effects(in.mat));
+    out.normal = vec4<f32>(n, normal_tag(in.mat));
     return out;
 }
 
@@ -162,7 +162,10 @@ struct OitOut {
 @fragment
 fn fs_oit(in: VsOut, @builtin(front_facing) front: bool) -> OitOut {
     if (is_glowing_path(in.mat) && !front) { discard; }
-    let c = shade(in);
+    var c = shade(in);
+    if (!is_glowing_path(in.mat) && material_kind(in.mat) != MATERIAL_FLAT_OUTLINE) {
+        c.a = c.a * fog_alpha(in.view_pos.z);
+    }
     let w = oit_weight(in.view_pos.z, c.a);
     var out: OitOut;
     out.accum = vec4<f32>(c.rgb * c.a, c.a) * w;
@@ -197,7 +200,7 @@ fn fs_path_main(in: VsOut, @builtin(front_facing) front: bool) -> PathOpaqueOut 
     if (!front) { discard; }
     let sample = path_sample_eye(in);
     let color = glowing_path_color(in.color.rgb, sample.radius2, in.color.a * sample.intensity, camera.fog_color.rgb);
-    return PathOpaqueOut(color, vec4<f32>(0.0, 0.0, 1.0, 0.0), path_depth(sample.depth_point));
+    return PathOpaqueOut(color, vec4<f32>(0.0, 0.0, 1.0, -1.0), path_depth(sample.depth_point));
 }
 
 struct PathOitOut {

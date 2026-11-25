@@ -3177,3 +3177,55 @@ fn transparent_background_keeps_alpha_in_raster_and_trace() {
         assert!(lum * 2 > plain_lum, "{mode}: transparent rep darkened by the empty backdrop ({n:?} vs {p:?})");
     }
 }
+
+#[test]
+#[ignore = "requires GPU; transparent-background fog must not depend on draw order"]
+fn transparent_background_fog_ignores_draw_order() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings { ssaa: 2, shadow_res: 256, ..Default::default() });
+    // Two atoms that overlap on screen: the near one hides part of the far one.
+    let near = Vec3::new(-0.06, 0.0, 0.12);
+    let far = Vec3::new(0.06, 0.0, -0.12);
+    let mut camera = Camera::frame_bbox(Vec3::new(-0.3, -0.22, -0.32), Vec3::new(0.3, 0.22, 0.32), 0.9);
+    camera.projection = Projection::Orthographic;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    camera.depth_cue = crate::camera::DepthCue { enabled: true, start: 0.0, strength: 0.85, ..Default::default() };
+    camera.background.kind = BgKind::Transparent;
+    let (w, h) = (320u32, 240u32);
+    let project = |p: Vec3| {
+        let c = camera.proj(w as f32 / h as f32) * camera.view() * p.extend(1.0);
+        (((c.x / c.w * 0.5 + 0.5) * w as f32) as u32, ((0.5 - c.y / c.w * 0.5) * h as f32) as u32)
+    };
+    // Inside the near atom, in front of the far one.
+    let overlap = project(Vec3::new(0.02, 0.0, 0.0));
+    let far_px = project(far + Vec3::new(0.1, 0.0, 0.0));
+    let render = |renderer: &mut SceneRenderer, order: [Vec3; 2], material: Material| {
+        let mut scene = Scene::default();
+        scene.add(crate::data::RawMolecule::single_atom("pair", Atom::new().with_name("C").guess(), order[0]).unwrap(),
+            &crate::settings::RepDefaults::default());
+        scene.molecules[0].add_atom(&Atom::new().with_name("C").guess(), order[1]);
+        populate_rep(renderer, &rs, &mut scene, RepKind::Vdw, material);
+        raster_and_trace_at(renderer, &rs, &scene, &camera, w, h)
+    };
+
+    let (near_first, trace) = render(&mut renderer, [near, far], Material::Opaque);
+    let (far_first, _) = render(&mut renderer, [far, near], Material::Opaque);
+    let worst = near_first.pixels().zip(far_first.pixels())
+        .flat_map(|(a, b)| (0..4).map(move |c| a[c].abs_diff(b[c]))).max().unwrap();
+    assert!(worst <= 2, "raster depends on draw order (max channel difference {worst})");
+    let (r, t) = (near_first.get_pixel(overlap.0, overlap.1), trace.get_pixel(overlap.0, overlap.1));
+    assert!(r[3] < 250, "fog must fade the near atom ({r:?})");
+    assert!(r[3].abs_diff(t[3]) <= 12, "raster coverage must match the ray tracer ({r:?} vs {t:?})");
+    let (r, t) = (near_first.get_pixel(far_px.0, far_px.1), trace.get_pixel(far_px.0, far_px.1));
+    assert!(r[3] < 200 && r[3].abs_diff(t[3]) <= 12, "far atom coverage ({r:?} vs {t:?})");
+
+    // Flat outline is never fogged, so it stays opaque in both renderers.
+    let (raster, trace) = render(&mut renderer, [near, far], Material::FlatOutline);
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        let p = image.get_pixel(far_px.0, far_px.1);
+        assert_eq!(p[3], 255, "{mode}: flat outline must not fade ({p:?})");
+    }
+}

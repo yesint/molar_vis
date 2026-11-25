@@ -286,6 +286,13 @@ fn opaque_targets(color_format: wgpu::TextureFormat, normal_target: bool) -> Vec
     ]
 }
 
+/// Whether the SSAO pass must fade opaque coverage by depth-cue fog: a transparent
+/// background with fog on. The fade runs after the depth test, so it affects only the
+/// nearest surface (as in the ray tracer) and does not depend on draw order.
+fn fog_fade(background: crate::camera::Background, cue: [f32; 4]) -> bool {
+    background.is_transparent() && cue[2] > 0.0
+}
+
 fn has_transparent_geometry(scene: &Scene) -> bool {
     scene.molecules.iter().any(|m| {
         m.visible && (m.reps.iter().any(|r| r.visible && (r.material.is_transparent() || r.params.has_glowing_path()))
@@ -1606,14 +1613,14 @@ impl SceneRenderer {
     }
 
     /// Return whether deferred effects run and whether the opaque pass needs normals.
-    fn effect_targets(&self, scene: &Scene, ao: [f32; 4], shadow: [f32; 4]) -> (bool, bool) {
+    fn effect_targets(&self, scene: &Scene, ao: [f32; 4], shadow: [f32; 4], fog_fade: bool) -> (bool, bool) {
         let material_ao = scene.molecules.iter().any(|mol| mol.visible && (
             mol.reps.iter().any(|rep| rep.visible && rep.material.preset() == crate::material::Material::MolecularNodes)
             || mol.meshes.iter().any(|m| m.state.visible && m.state.material.preset() == crate::material::Material::MolecularNodes)
         ));
         // Enabled global AO at zero strength suppresses intrinsic material AO.
         let effects = self.ssao_pipeline.is_some()
-            && ((ao[3] > 0.5 && ao[2] > 0.0) || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao));
+            && (fog_fade || (ao[3] > 0.5 && ao[2] > 0.0) || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao));
         // On the measured late-depth path, removing an analytic impostor's
         // second output can slow its fragment shader. Keep that path unchanged;
         // mesh-only scenes and early-depth impostors can omit the unused target.
@@ -1672,7 +1679,7 @@ impl SceneRenderer {
         if render_size != self.targets.size {
             self.targets = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
                 render_size, self.oit_enabled && has_transparent_geometry(scene),
-                self.effect_targets(scene, ao, shadow).1);
+                self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
             // The SSAO bind group references the (new) depth view → recreate it.
             self.ssao_bind_group = make_ssao_bind_group(
                 &rs.device,
@@ -1812,7 +1819,8 @@ impl SceneRenderer {
         // Opaque-only targets keep minimal valid textures for the unused bindings.
         if use_oit { self.targets.ensure_oit(&rs.device, &self.oit_bgl); }
 
-        let (effects, normals) = self.effect_targets(scene, ao, shadow);
+        let fade = fog_fade(background, cue);
+        let (effects, normals) = self.effect_targets(scene, ao, shadow, fade);
         if normals && self.targets.ensure_normal(&rs.device) {
             self.ssao_bind_group = make_ssao_bind_group(&rs.device, &self.ssao_bgl,
                 &self.targets.depth_view, &self.targets.normal_view, &self.ssao_buf,
@@ -1911,8 +1919,9 @@ impl SceneRenderer {
 
         // Pass 1.5 — SSAO + cast shadows: read the opaque depth and multiply-blend a
         // darkening factor (ambient occlusion × cast-shadow term) onto the opaque
-        // color, before transparent geometry is composited over it. Skipped when
-        // both AO and shadows are off and no material supplies intrinsic AO.
+        // color, before transparent geometry is composited over it. Over a transparent
+        // background with fog on, it also fades the opaque coverage (`fog_fade`). Skipped
+        // when none of these apply and no material supplies intrinsic AO.
         // AO with strength 0 (when disabled) is a no-op
         // so the pass can run for shadows alone.
         if effects {
@@ -1926,6 +1935,8 @@ impl SceneRenderer {
                 shadow,
                 render_size,
                 1.0 / self.shadow_res as f32,
+                cue,
+                fade,
             );
             rs.queue.write_buffer(&self.ssao_buf, 0, bytemuck::bytes_of(&su));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2128,7 +2139,7 @@ impl SceneRenderer {
         // until it completes — even though its Rust handle is dropped here.
         let temp = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
             render_size, self.oit_enabled && has_transparent_geometry(scene),
-            self.effect_targets(scene, ao, shadow).1);
+            self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
         let temp_ssao = make_ssao_bind_group(
             &rs.device,
             &self.ssao_bgl,

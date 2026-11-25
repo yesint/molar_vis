@@ -13,6 +13,8 @@ struct Ssao {
     params: vec4<f32>,          // radius, bias, strength, perspective(1/0)
     misc: vec4<f32>,            // render_w, render_h, _, _
     shadow_params: vec4<f32>,   // strength, bias, enabled, _
+    cue: vec4<f32>,             // depth cue near, far, strength, mode
+    fog: vec4<f32>,             // transparent-background fog fade (1/0), _, _, _
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
@@ -121,8 +123,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // plane is closer to the camera and would falsely occlude itself. Use the same
     // smooth normals as lighting; depth derivatives are only a fallback.
     let normal_sample = textureLoad(normal_tex, coord, 0);
+    // Over a transparent background, fog fades the nearest opaque surface's coverage
+    // (as the ray tracer does), except on unfogged materials (`normal_tag` -1). The color
+    // is premultiplied, so scaling RGB and alpha together is correct. Fading here, after
+    // the depth test, keeps it independent of draw order.
+    let fade = select(1.0 - depth_cue_amount(-p.z, u.cue) * u.fog.x, 1.0, normal_sample.w < -0.5);
     // Flat outline surfaces remain flat even in scenes with AO/cast shadows.
-    if (normal_sample.w < 0.5) { return vec4<f32>(1.0); }
+    if (normal_sample.w < 0.5) { return vec4<f32>(fade); }
     let stored_normal = normal_sample.xyz;
     var normal = stored_normal;
     let stored_len = length(stored_normal);
@@ -166,5 +173,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ao = clamp(1.0 - (occ / f32(N)) * strength, 0.0, 1.0);
     // Combine with the cast-shadow factor; both darken the color via multiply blend.
     let f = ao * shadow_factor(p, normal);
-    return vec4<f32>(f, f, f, 1.0);
+    return vec4<f32>(f * fade, f * fade, f * fade, fade);
 }
