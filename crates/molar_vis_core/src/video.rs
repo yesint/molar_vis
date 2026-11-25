@@ -181,11 +181,14 @@ impl FrameSink {
                     })
                 });
                 let outcome = (|| -> Result<(), String> {
-                    for (index, rgba) in rx.iter().enumerate() {
+                    for (index, mut rgba) in rx.iter().enumerate() {
                         if rgba.len() != options.width as usize * options.height as usize * 4 {
                             return Err("incorrect video frame size".into());
                         }
                         if let Some(pipe) = stdin.as_mut() {
+                            // The encoder drops alpha: composite a transparent background
+                            // onto black so partly covered pixels keep their blended color.
+                            composite_on_black(&mut rgba);
                             pipe.write_all(&rgba)
                                 .map_err(|e| format!("FFmpeg frame write failed: {e}", e = crate::errors::error_chain(&e)))?;
                         } else {
@@ -317,9 +320,30 @@ impl Drop for FrameSink {
     }
 }
 
+/// Premultiply straight-alpha RGBA in place and make it opaque (a no-op for opaque frames).
+fn composite_on_black(rgba: &mut [u8]) {
+    for p in rgba.chunks_exact_mut(4) {
+        let a = p[3] as u32;
+        if a == 255 {
+            continue;
+        }
+        for c in &mut p[..3] {
+            *c = ((*c as u32 * a + 127) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composite_on_black_premultiplies_and_keeps_opaque_frames() {
+        let mut rgba = vec![200, 100, 50, 255, 200, 100, 50, 128, 9, 9, 9, 0];
+        composite_on_black(&mut rgba);
+        assert_eq!(rgba, vec![200, 100, 50, 255, 100, 50, 25, 255, 0, 0, 0, 255]);
+    }
     pub(crate) fn directory(label: &str) -> PathBuf {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target")
@@ -481,3 +505,4 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+

@@ -3098,3 +3098,82 @@ fn procedural_line_dashes_match_explicit_segments() {
         }
     }
 }
+
+#[test]
+fn unpremultiply_restores_straight_alpha() {
+    let mut img = image::RgbaImage::from_raw(3, 1, vec![100, 50, 25, 128, 7, 8, 9, 255, 0, 0, 0, 0]).unwrap();
+    unpremultiply(&mut img);
+    assert_eq!(img.as_raw(), &vec![199, 100, 50, 128, 7, 8, 9, 255, 0, 0, 0, 0]);
+}
+
+#[test]
+#[ignore = "requires GPU; checks transparent-background alpha in raster and ray tracing"]
+fn transparent_background_keeps_alpha_in_raster_and_trace() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings { ssaa: 2, shadow_res: 256, ..Default::default() });
+    let near = Vec3::new(-0.12, 0.0, 0.25);
+    let far = Vec3::new(0.12, 0.0, -0.25);
+    let mut scene = Scene::default();
+    scene.add(crate::data::RawMolecule::single_atom("pair", Atom::new().with_name("C").guess(), near).unwrap(),
+        &crate::settings::RepDefaults::default());
+    scene.molecules[0].add_atom(&Atom::new().with_name("C").guess(), far);
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::Opaque);
+    let mut camera = Camera::frame_bbox(Vec3::new(-0.35, -0.25, -0.45), Vec3::new(0.35, 0.25, 0.45), 0.9);
+    camera.projection = Projection::Orthographic;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    camera.depth_cue.enabled = false;
+    let (w, h) = (320u32, 240u32);
+    let project = |p: Vec3| {
+        let c = camera.proj(w as f32 / h as f32) * camera.view() * p.extend(1.0);
+        (((c.x / c.w * 0.5 + 0.5) * w as f32) as u32, ((0.5 - c.y / c.w * 0.5) * h as f32) as u32)
+    };
+    let (near_px, far_px) = (project(near), project(far));
+    let dir = std::env::temp_dir().join("transparent-background");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // A solid background stays fully opaque everywhere.
+    let (raster, trace) = raster_and_trace_at(&mut renderer, &rs, &scene, &camera, w, h);
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        assert!(image.pixels().all(|p| p[3] == 255), "{mode}: solid background lost opacity");
+    }
+
+    camera.background.kind = BgKind::Transparent;
+    let (raster, trace) = raster_and_trace_at(&mut renderer, &rs, &scene, &camera, w, h);
+    let unfogged = [raster.clone(), trace.clone()];
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        image.save(dir.join(format!("{mode}_plain.png"))).unwrap();
+        assert_eq!(image.get_pixel(2, 2)[3], 0, "{mode}: empty corner must be transparent");
+        assert_eq!(image.get_pixel(near_px.0, near_px.1)[3], 255, "{mode}: near atom must be opaque");
+        assert_eq!(image.get_pixel(far_px.0, far_px.1)[3], 255, "{mode}: far atom must be opaque without fog");
+        let edges = image.pixels().filter(|p| p[3] > 0 && p[3] < 255).count();
+        assert!(edges > 0, "{mode}: antialiased edges should be partly transparent");
+    }
+
+    // Fog fades the far atom's alpha, not its color.
+    camera.depth_cue = crate::camera::DepthCue { enabled: true, start: 0.0, strength: 0.8, ..Default::default() };
+    let (raster, trace) = raster_and_trace_at(&mut renderer, &rs, &scene, &camera, w, h);
+    for ((mode, image), plain) in [("raster", &raster), ("trace", &trace)].into_iter().zip(&unfogged) {
+        image.save(dir.join(format!("{mode}_fog.png"))).unwrap();
+        let (n, f) = (image.get_pixel(near_px.0, near_px.1), image.get_pixel(far_px.0, far_px.1));
+        assert!(f[3] < 200 && n[3] > f[3].saturating_add(40), "{mode}: fog must lower far alpha (near {n:?}, far {f:?})");
+        let p = plain.get_pixel(far_px.0, far_px.1);
+        for c in 0..3 {
+            assert!(f[c].abs_diff(p[c]) <= 12, "{mode}: fog must not tint the far atom ({f:?} vs {p:?})");
+        }
+    }
+
+    // A transparent material over a transparent background is partly covered and not darkened.
+    camera.depth_cue.enabled = false;
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::Transparent);
+    let (raster, trace) = raster_and_trace_at(&mut renderer, &rs, &scene, &camera, w, h);
+    for ((mode, image), plain) in [("raster", &raster), ("trace", &trace)].into_iter().zip(&unfogged) {
+        image.save(dir.join(format!("{mode}_glass.png"))).unwrap();
+        let (n, p) = (image.get_pixel(near_px.0, near_px.1), plain.get_pixel(near_px.0, near_px.1));
+        assert!(n[3] > 20 && n[3] < 235, "{mode}: transparent rep coverage {n:?}");
+        let (lum, plain_lum) = (n[0] as u32 + n[1] as u32 + n[2] as u32, p[0] as u32 + p[1] as u32 + p[2] as u32);
+        assert!(lum * 2 > plain_lum, "{mode}: transparent rep darkened by the empty backdrop ({n:?} vs {p:?})");
+    }
+}

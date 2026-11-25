@@ -22,7 +22,11 @@ struct Camera {
 // grows. cue = [near, far, strength, mode]; mode 0 = linear, 1 = exp, 2 = exp2.
 // All curves are normalized to reach full fog at the far plane, scaled by strength.
 fn apply_fog(color: vec3<f32>, eye_z: f32) -> vec3<f32> {
-    return depth_cue(color, -eye_z, camera.cue, camera.fog_color.rgb);
+    return depth_cue(color, -eye_z, camera.cue, camera.fog_color);
+}
+
+fn fog_alpha(eye_z: f32) -> f32 {
+    return depth_cue_alpha(-eye_z, camera.cue, camera.fog_color);
 }
 
 struct VsIn {
@@ -161,7 +165,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
     if outside_line(in) { discard; }
     var out: OpaqueOut;
     let color = line_color(in);
-    out.color = vec4<f32>(apply_fog(color.rgb, line_eye_z(in)), color.a);
+    out.color = vec4<f32>(apply_fog(color.rgb, line_eye_z(in)), color.a * fog_alpha(line_eye_z(in)));
     out.depth = line_depth(in);
     out.normal = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     return out;
@@ -195,7 +199,7 @@ fn fs_oit(in: VsOut) -> OitOut {
     if outside_line(in) { discard; }
     let color = line_color(in);
     let rgb = apply_fog(color.rgb, line_eye_z(in));
-    let a = color.a;
+    let a = color.a * fog_alpha(line_eye_z(in));
     let w = oit_weight(line_eye_z(in), a);
     var out: OitOut;
     out.accum = vec4<f32>(rgb * a, a) * w;

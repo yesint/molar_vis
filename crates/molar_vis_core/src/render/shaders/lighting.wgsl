@@ -272,7 +272,8 @@ fn apply_outline(color: vec3<f32>, normal: vec3<f32>, view_dir: vec3<f32>, m: u3
     return color * (1.0 - on * 0.9 * edge);
 }
 
-fn depth_cue(color: vec3<f32>, distance: f32, cue: vec4<f32>, fog: vec3<f32>) -> vec3<f32> {
+// Fog amount in [0, 1] at `distance` (0 = no fog).
+fn depth_cue_amount(distance: f32, cue: vec4<f32>) -> f32 {
     let t = clamp((distance - cue.x) / max(cue.y - cue.x, 1e-6), 0.0, 1.0);
     let k = 3.0;
     var b = t;
@@ -281,7 +282,18 @@ fn depth_cue(color: vec3<f32>, distance: f32, cue: vec4<f32>, fog: vec3<f32>) ->
     } else if (cue.w > 0.5) {
         b = (1.0 - exp(-k * t)) / (1.0 - exp(-k));
     }
-    return mix(color, fog, b * cue.z);
+    return b * cue.z;
+}
+
+// `fog.a` is the fog mode: 1 fades the color toward `fog.rgb`; 0 (transparent background)
+// leaves the color and fades alpha instead (see `depth_cue_alpha`).
+fn depth_cue(color: vec3<f32>, distance: f32, cue: vec4<f32>, fog: vec4<f32>) -> vec3<f32> {
+    return mix(color, fog.rgb, depth_cue_amount(distance, cue) * fog.a);
+}
+
+// Alpha multiplier for fog over a transparent background (1 for a solid/gradient one).
+fn depth_cue_alpha(distance: f32, cue: vec4<f32>, fog: vec4<f32>) -> f32 {
+    return 1.0 - depth_cue_amount(distance, cue) * (1.0 - fog.a);
 }
 
 const AO_KERNEL_SIZE: f32 = 128.0;

@@ -208,7 +208,7 @@ The shared footer contains exactly **Default / Revert / Save** on every tab:
   the editor open. Closing keeps live changes and does not save them as defaults.
 
 View controls include projection, frame fill (used on the next framing action), fog,
-background, AO radius in nm, shadow softness, GI, and axes. Representation preferences
+background (Solid, Gradient or Transparent; Transparent shows a checkerboard), AO radius in nm, shadow softness, GI, and axes. Representation preferences
 update loaded representations and also govern new ones. Picking and playback changes
 apply live. Bond-detection settings re-evaluate loaded connectivity and govern new loads;
 recorded chemical orders and source bonds are preserved. Save failures appear in the editor.

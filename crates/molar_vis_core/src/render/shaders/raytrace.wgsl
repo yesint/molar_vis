@@ -439,7 +439,15 @@ fn view_axis() -> vec3<f32> {
 }
 
 fn apply_fog(color: vec3<f32>, p: vec3<f32>, axis: vec3<f32>) -> vec3<f32> {
-    return depth_cue(color, dot(p - U.eye.xyz, axis), U.cue, U.fog_color.rgb);
+    return depth_cue(color, dot(p - U.eye.xyz, axis), U.cue, U.fog_color);
+}
+
+// Coverage of a surface over a transparent background: fog fades alpha there (`U.fog_color.a`
+// is 0), as in the raster shaders. Always 1 for a solid or gradient background. Unfogged
+// materials (flat outline, glowing paths) keep full coverage, as in `shade_surface`.
+fn fog_coverage(s: Surf, axis: vec3<f32>) -> f32 {
+    if (is_glowing_path(s.mat_raw) || material_kind(s.mat_raw) == MATERIAL_FLAT_OUTLINE) { return 1.0; }
+    return depth_cue_alpha(dot(s.p - U.eye.xyz, axis), U.cue, U.fog_color);
 }
 
 // Uniform sky-dome radiance gathered by GI bounce rays that escape the scene (the ambient/
@@ -719,7 +727,9 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let light = normalize(U.light_dir.xyz);
     let persp = U.eye.w > 0.5;
     let axis = view_axis(); // for the depth-cue distance; constant per pixel
-    var color = vec3<f32>(0.0);
+    // rgb = premultiplied radiance, a = coverage. Over a solid/gradient background coverage is
+    // always 1; over a transparent one the backdrop is black with coverage 0 (`bg_*` are 0).
+    var color = vec4<f32>(0.0);
 
     for (var s = 0u; s < samples; s = s + 1u) {
         var seed = pcg(gx + gy * w + (s + U.dims.w) * 9781u + 0x9e3779b9u);
@@ -732,23 +742,28 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
 
         let backdrop = mix(U.bg_bottom.xyz, U.bg_top.xyz, 1.0 - py);
         let first = camera_hit(ro, rd, false);
+        let backdrop_cov = U.fog_color.a;
         if (first.prim == 0xffffffffu) {
-            color = color + backdrop;
+            color = color + vec4<f32>(backdrop, backdrop_cov);
             continue;
         }
         let first_surface = surface_at(first, ro, rd, persp);
         if (first_surface.opacity >= 0.999) {
-            color = color + shade_surface(first_surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            let cov = fog_coverage(first_surface, axis);
+            let shaded = shade_surface(first_surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            color = color + vec4<f32>(shaded * cov + backdrop * (1.0 - cov), cov + backdrop_cov * (1.0 - cov));
             continue;
         }
         // Match the live renderer's weighted OIT, rather than changing transparent
         // materials to a different stochastic transmission model on pressing R.
         let opaque = camera_hit(ro, rd, true);
-        var opaque_color = backdrop;
+        var opaque_color = vec4<f32>(backdrop, backdrop_cov);
         var opaque_distance = T_MAX;
         if (opaque.prim != 0xffffffffu) {
             let surface = surface_at(opaque, ro, rd, persp);
-            opaque_color = shade_surface(surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            let cov = fog_coverage(surface, axis);
+            let shaded = shade_surface(surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            opaque_color = vec4<f32>(shaded * cov + backdrop * (1.0 - cov), cov + backdrop_cov * (1.0 - cov));
             opaque_distance = opaque.t;
         }
         var accum_color = vec3<f32>(0.0);
@@ -766,29 +781,31 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             // traversal cursor continues from the bounding entry to find all layers.
             if (dot(surface.depth_p - ro, rd) < opaque_distance) {
                 let eye_z = (U.view * vec4<f32>(surface.depth_p, 1.0)).z;
-                let weight = transparency_weight(-eye_z, surface.opacity, U.depth_range.xy);
+                // Raster folds the transparent-background fog fade into the layer alpha.
+                let opacity = surface.opacity * fog_coverage(surface, axis);
+                let weight = transparency_weight(-eye_z, opacity, U.depth_range.xy);
                 let shaded = shade_surface(surface, rd, persp, light, axis, s + U.dims.w, &seed);
-                accum_color = accum_color + shaded * surface.opacity * weight;
-                accum_weight = accum_weight + surface.opacity * weight;
-                reveal = reveal * (1.0 - surface.opacity);
+                accum_color = accum_color + shaded * opacity * weight;
+                accum_weight = accum_weight + opacity * weight;
+                reveal = reveal * (1.0 - opacity);
             }
             cursor = surface.p + rd * 1e-4;
             hit = camera_hit(cursor, rd, false);
         }
         let transparent = accum_color / max(accum_weight, 1e-5);
-        color = color + transparent * (1.0 - reveal) + opaque_color * reveal;
+        color = color + vec4<f32>(transparent, 1.0) * (1.0 - reveal) + opaque_color * reveal;
     }
 
     // `color` holds this step's raw radiance sum over `samples` paths. Blend it into the
     // running average: avg' = (avg·prior + sum) / (prior + samples). `reset` starts fresh.
     let prior = U.accum.x;
     let new_total = prior + samples;
-    var prev = vec3<f32>(0.0);
+    var prev = vec4<f32>(0.0);
     if (U.accum.y == 0u) {
-        prev = textureLoad(accum_prev, pix, 0).xyz;
+        prev = textureLoad(accum_prev, pix, 0);
     }
     let avg = (prev * f32(prior) + color) / f32(max(new_total, 1u));
-    textureStore(accum, pix, vec4<f32>(avg, 1.0));
+    textureStore(accum, pix, avg);
 }
 
 // ---- Resolve: fullscreen triangle, tonemap the accumulator into the sRGB target ----
@@ -815,7 +832,9 @@ fn vs_resolve(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let c = textureLoad(src, vec2<i32>(frag.xy), 0).xyz;
+    let c = textureLoad(src, vec2<i32>(frag.xy), 0);
     // Both renderers use the same color target; it performs any required sRGB encoding.
-    return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    // rgb is premultiplied by the coverage in `.w` (1 unless the background is transparent).
+    let a = clamp(c.w, 0.0, 1.0);
+    return vec4<f32>(clamp(c.xyz, vec3<f32>(0.0), vec3<f32>(a)), a);
 }

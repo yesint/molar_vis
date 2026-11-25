@@ -552,7 +552,7 @@ impl CaptureReadback {
         self.buffer.unmap();
         let full = image::RgbaImage::from_raw(self.render[0], self.render[1], rgba)
             .expect("readback buffer matches render size");
-        if self.render == self.out {
+        let mut img = if self.render == self.out {
             full
         } else {
             image::imageops::resize(
@@ -561,6 +561,26 @@ impl CaptureReadback {
                 self.out[1],
                 image::imageops::FilterType::Triangle,
             )
+        };
+        unpremultiply(&mut img);
+        img
+    }
+}
+
+/// Convert the render target's premultiplied RGB to the straight alpha PNG expects.
+///
+/// Every pass blends "over" with alpha, so a target cleared to transparent black holds
+/// premultiplied color. The SSAA resize must run before this (averaging premultiplied color
+/// is the correct filter). Opaque pixels (alpha 255) are unchanged, so this is a no-op for
+/// solid and gradient backgrounds.
+pub(crate) fn unpremultiply(img: &mut image::RgbaImage) {
+    for p in img.pixels_mut() {
+        let a = p.0[3] as u32;
+        if a == 0 || a == 255 {
+            continue;
+        }
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
         }
     }
 }

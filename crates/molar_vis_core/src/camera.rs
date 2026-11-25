@@ -119,6 +119,9 @@ impl Default for Shadow {
 pub enum BgKind {
     Solid,
     Gradient,
+    /// No backdrop: empty pixels get alpha 0 (PNG exports keep it; the viewport shows a
+    /// checkerboard). Depth-cue fog lowers alpha instead of tinting toward a color.
+    Transparent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -181,9 +184,14 @@ impl Background {
 
     /// Color depth-cue fog fades geometry toward (the solid color, or the
     /// gradient's midpoint).
+    ///
+    /// The alpha is the shaders' fog-mode flag: 1 fades toward the RGB, 0 (Transparent)
+    /// fades the fragment's alpha instead. The RGB of a transparent background is still
+    /// `color`, so `is_light` and the glow color follow the user's backdrop tone.
     pub fn fog_color(&self) -> [f32; 4] {
         match self.kind {
             BgKind::Solid => self.color,
+            BgKind::Transparent => [self.color[0], self.color[1], self.color[2], 0.0],
             BgKind::Gradient => [
                 (self.top[0] + self.bottom[0]) * 0.5,
                 (self.top[1] + self.bottom[1]) * 0.5,
@@ -198,11 +206,16 @@ impl Background {
         match self.kind {
             BgKind::Solid => self.color,
             BgKind::Gradient => self.bottom,
+            BgKind::Transparent => [0.0; 4],
         }
     }
 
     pub fn is_gradient(&self) -> bool {
         matches!(self.kind, BgKind::Gradient)
+    }
+
+    pub fn is_transparent(&self) -> bool {
+        matches!(self.kind, BgKind::Transparent)
     }
 }
 
@@ -640,6 +653,21 @@ impl Camera {
 mod tests {
     use super::*;
     use glam::Vec4Swizzles;
+
+    #[test]
+    fn transparent_background_clears_to_zero_and_flags_fog() {
+        let bg = Background { kind: BgKind::Transparent, ..Background::default() };
+        assert!(bg.is_transparent() && !bg.is_gradient());
+        assert_eq!(bg.clear_color(), [0.0; 4]);
+        assert_eq!(bg.fog_color()[3], 0.0);
+        assert_eq!(&bg.fog_color()[..3], &bg.color[..3]);
+        assert_eq!(Background::default().fog_color()[3], 1.0);
+        let json = serde_json::to_string(&bg).unwrap();
+        assert_eq!(serde_json::from_str::<Background>(&json).unwrap(), bg);
+        // A background saved before the Transparent kind existed still loads.
+        let old = r#"{"kind":"Solid","color":[1,1,1,1],"top":[0,0,0,1],"bottom":[0,0,0,1]}"#;
+        assert_eq!(serde_json::from_str::<Background>(old).unwrap().kind, BgKind::Solid);
+    }
 
     #[test]
     fn visual_fit_contains_sphere_surfaces_after_rotation_at_every_aspect() {

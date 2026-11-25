@@ -419,11 +419,12 @@ impl App {
                 camera.shadow.softness = s.clamp(crate::camera::Shadow::MIN_SOFTNESS, 1.0);
             }
         }
-        // Verification hook: MOLAR_VIS_DEBUG_BG=gradient|white sets the background.
+        // Verification hook: MOLAR_VIS_DEBUG_BG=gradient|white|transparent sets the background.
         if let Ok(v) = std::env::var("MOLAR_VIS_DEBUG_BG") {
             match v.trim().to_ascii_lowercase().as_str() {
                 "gradient" => camera.background.kind = crate::camera::BgKind::Gradient,
                 "white" => camera.background.color = [0.95, 0.95, 0.95, 1.0],
+                "transparent" => camera.background.kind = crate::camera::BgKind::Transparent,
                 _ => {}
             }
         }

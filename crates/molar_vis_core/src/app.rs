@@ -1265,6 +1265,12 @@ impl App {
         self.view_dirty = true;
     }
 
+    /// No backdrop: exported PNGs get alpha 0 where there is no geometry.
+    pub fn set_background_transparent(&mut self) {
+        self.camera.background.kind = BgKind::Transparent;
+        self.view_dirty = true;
+    }
+
     /// Vertical gradient background (top/bottom RGB, 0–1).
     pub fn set_background_gradient(&mut self, top: [f32; 3], bottom: [f32; 3]) {
         self.camera.background = Background {

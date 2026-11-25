@@ -762,6 +762,12 @@ impl Visualizer {
         )
     }
 
+    /// Transparent background: rendered PNGs get alpha 0 where there is no geometry, and
+    /// depth-cue fog fades alpha. MP4 movies show black there.
+    fn background_transparent(&self) -> PyResult<()> {
+        send_job(&self.jobs, Box::new(|app| app.set_background_transparent()))
+    }
+
     /// Vertical gradient background; `top`/`bottom` are `(r, g, b)` in 0–1.
     fn background_gradient(&self, top: (f32, f32, f32), bottom: (f32, f32, f32)) -> PyResult<()> {
         send_job(

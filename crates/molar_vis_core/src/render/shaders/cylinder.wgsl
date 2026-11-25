@@ -23,7 +23,11 @@ struct Camera {
 // grows. cue = [near, far, strength, mode]; mode 0 = linear, 1 = exp, 2 = exp2.
 // All curves are normalized to reach full fog at the far plane, scaled by strength.
 fn apply_fog(color: vec3<f32>, eye_z: f32) -> vec3<f32> {
-    return depth_cue(color, -eye_z, camera.cue, camera.fog_color.rgb);
+    return depth_cue(color, -eye_z, camera.cue, camera.fog_color);
+}
+
+fn fog_alpha(eye_z: f32) -> f32 {
+    return depth_cue_alpha(-eye_z, camera.cue, camera.fog_color);
 }
 
 struct Instance {
@@ -331,7 +335,8 @@ fn compute_hit(in: VsOut) -> Hit {
     var lit = shade_material(base_color.rgb, normal, view_dir, unpack_mat(in.mat), false, in.mat);
     lit = apply_outline(lit, normal, view_dir, in.mat);
 
-    return Hit(hit, select(apply_fog(lit, hit.z), lit, material_kind(in.mat) == MATERIAL_FLAT_OUTLINE), base_color.a, clip.z / clip.w, hit.z, normal, view_dir);
+    let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
+    return Hit(hit, select(apply_fog(lit, hit.z), lit, unfogged), base_color.a * select(fog_alpha(hit.z), 1.0, unfogged), clip.z / clip.w, hit.z, normal, view_dir);
 }
 
 // Additive cyan "rim glow" for the active (pending) selection (see sphere.wgsl).
