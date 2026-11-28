@@ -1043,3 +1043,8 @@ on a new target, when the target leaves the scene, before any other global step,
 and at session save. A molecule drawn in the session needs no journal step,
 because its "add molecule" step covers it. The automatic relax joins the click
 that triggered it. This replaces `StructEdit::Topology` and `StructureSnapshot`.
+
+Smooth ball-and-stick bonds now use direct ray intersections in raster and
+ray-traced views. Centered strands use quadratic intersections, and offset
+strands use cubic intersections through the flare into each atom. The shaft of
+each strand stays parallel to the bond axis.

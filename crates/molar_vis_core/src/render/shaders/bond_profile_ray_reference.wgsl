@@ -1,37 +1,39 @@
-// Test-only solver before per-ray coefficient caching.
-fn bond_profile_ray_reference(base: vec3<f32>, axis: vec3<f32>, length_axis: f32, neck: f32,
-    profile: vec4<f32>, smoothing: f32, shift: vec3<f32>, ro: vec3<f32>, rd: vec3<f32>, exit_inside: bool) -> vec4<f32> {
-    let offset = dot(shift, shift) > 1e-16;
-    let radii = bond_profile_atom_radii(length_axis, profile);
-    let extent = vec3<f32>(max(max(neck, radii.x), radii.y) + length(shift) + smoothing * min(radii.x, radii.y) / 3.0);
-    let a = base + axis * select(profile.x, 0.0, offset);
-    let b = base + axis * select(profile.z, length_axis, offset);
-    let lo = min(a, b) - extent;
-    let hi = max(a, b) + extent;
-    let safe_rd = select(vec3<f32>(1e-12), rd, abs(rd) > vec3<f32>(1e-12));
-    let ta = (lo - ro) / safe_rd;
-    let tb = (hi - ro) / safe_rd;
-    let near = min(ta, tb);
-    let far = max(ta, tb);
-    var t = max(max(near.x, near.y), max(near.z, 1e-5));
-    let end = min(min(far.x, far.y), far.z);
-    if (t > end) { return vec4<f32>(-1.0, 0.0, 0.0, 0.0); }
-    let lipschitz = bond_profile_lipschitz(length_axis, neck, profile, smoothing, shift);
-    let epsilon = max(1e-6, neck * 1e-4);
-    let initial = bond_profile_field(ro + rd * t, base, axis, length_axis, neck, profile, smoothing, shift, lipschitz);
-    if (initial < -epsilon && !exit_inside) { return vec4<f32>(-1.0, 0.0, 0.0, 0.0); }
-    for (var i = 0u; i < 192u; i = i + 1u) {
-        if (t > end) { break; }
-        let p = ro + rd * t;
-        let distance = bond_profile_field(p, base, axis, length_axis, neck, profile, smoothing, shift, lipschitz);
-        if (abs(distance) < epsilon) {
-            let s = dot(p - base, axis);
-            var normal = bond_profile_normal(p, base, axis, length_axis, neck, profile, smoothing, shift);
-            if (!offset && s <= profile.x + epsilon && length(p - a) < profile.y - epsilon) { normal = -axis; }
-            if (!offset && s >= profile.z - epsilon && length(p - b) < profile.w - epsilon) { normal = axis; }
-            return vec4<f32>(t, normal);
+// Test oracle in molecular coordinates. Evaluate the swept sphere at the
+// minimizing parameter, then bracket crossings along the ray by sampling.
+// This path shares neither the ray polynomial nor its roots with the renderer.
+fn reference_field(point: vec3<f32>, length_axis: f32, r: vec2<f32>, neck: f32,
+                   smoothing: f32, shift: vec3<f32>) -> f32 {
+    let left = point.x <= length_axis * 0.5;
+    let radius = select(r.y, r.x, left);
+    let z = select(length_axis - point.x, point.x, left);
+    let tip = sqrt(radius * radius - pow(max(neck - length(shift), 0.0), 2.0));
+    let w = mix(min(tip, length_axis * 0.5), length_axis * 0.5, smoothing);
+    let y = vec3<f32>(0.0, point.yz);
+    if (z >= w) { return length(y - shift) - neck; }
+    let h = w * w + dot(shift, shift) + neck * neck - radius * radius + 2.0 * dot(y - shift, shift);
+    let b = w * (z - w);
+    let v = clamp(-b / max(h, 1e-20), 0.0, 1.0);
+    let center = vec3<f32>(w * (1.0 - v), 0.0, 0.0) + (1.0 - v * v) * shift;
+    let radius2 = mix(neck * neck, radius * radius, v * v) - dot(shift, shift) * v * v * (1.0 - v * v);
+    let side = length(vec3<f32>(z, point.yz) - center) - sqrt(max(0.0, radius2));
+    let cap = -(h + b) / length(vec3<f32>(w, 2.0 * shift.yz));
+    return max(cap, side);
+}
+fn reference_ray(ro: vec3<f32>, rd: vec3<f32>, neck: f32, shift: vec3<f32>,
+                 smoothing: f32, exit_inside: bool) -> f32 {
+    let radii = vec2<f32>(0.0425, 0.038);
+    let inside = reference_field(ro, 0.15, radii, neck, smoothing, shift) < 0.0;
+    if (inside && !exit_inside) { return -1.0; }
+    for (var i = 1u; i<=512u; i++) {
+        var hi = f32(i) * 0.0005;
+        if ((reference_field(ro + hi * rd, 0.15, radii, neck, smoothing, shift)<0.0) == inside) { continue; }
+        var lo = hi - 0.0005;
+        for (var j = 0u; j<15u; j++) {
+            let mid = 0.5 * (lo + hi);
+            if ((reference_field(ro + mid * rd, 0.15, radii, neck, smoothing, shift)<0.0) == inside) { lo = mid; }
+            else { hi = mid; }
         }
-        t = t + max(abs(distance) * 0.9, epsilon * 0.5);
+        return (lo + hi) * 0.5;
     }
-    return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    return -1.0;
 }

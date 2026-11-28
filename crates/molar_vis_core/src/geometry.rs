@@ -921,7 +921,9 @@ fn cylinders(
             for &(slot, dash) in slots {
                 let profile = sphere_radii.filter(|_| !dash).map_or([0.0; 4], |radii| {
                     let length = glam::Vec3::from_array(pa).distance(glam::Vec3::from_array(pb));
-                    crate::render::bond_profile::tangent_joins(length, radii[a], radii[b], rad, smoothing)
+                    crate::render::bond_profile::tangent_joins(
+                        length, radii[a], radii[b], rad, smoothing, (slot * gap).abs(),
+                    )
                 });
                 push(pa, pb, ca, cb, rad, [slot, gap], dash, profile);
             }

@@ -11,7 +11,7 @@ struct Primitive {
     a: [f32; 4],    // xyz center/base, w radius
     b: [f32; 4],    // xyz far endpoint, w 0=sphere / 1=capsule
     lane: [f32; 4], // signed slot and gap; same view-dependent shift as cylinder.wgsl
-    profile: [f32; 4], // cubic spline join positions/radii (zero for capsules)
+    profile: [f32; 4], // centered tangent-circle positions and radii (zero for capsules)
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable, Default)]

@@ -2354,17 +2354,21 @@ fn ball_and_stick_multiple_bond_radius_preview() {
     camera.shadow.enabled = false;
     camera.background = crate::camera::Background::for_theme(false);
     let mut areas = Vec::new();
-    for radius in [0.05, 0.025, 0.01] {
+    for (radius, smoothing) in [(0.05, 0.0), (0.025, 0.0), (0.01, 0.0), (0.01, 0.15)] {
         let mol = &mut scene.molecules[0];
         let mut rep = Representation::new(RepKind::BallAndStick);
         rep.params = RepParams::BallAndStick {
-            sphere_scale: 0.25, bond_radius: radius, bond_smoothing: 0.0, bond_color_blend: 0.0,
+            sphere_scale: 0.25, bond_radius: radius, bond_smoothing: smoothing, bond_color_blend: 0.0,
         };
         let sel = mol.data.select_all();
         let bound = mol.data.bind_with_state(&sel, mol.render_state());
         let geom = geometry::build(&bound, mol.n_atoms, &mol.bonds, &rep.params,
             rep.color_spec(), Material::Opaque, None, true);
         assert!(mol.bonds.iter().any(|b| b.order == molar::prelude::BondOrder::Double));
+        if smoothing > 0.0 {
+            assert!(geom.cylinders.iter().any(|c| c.offset[0] != 0.0 && c.profile[1] > 0.0));
+            assert!(geom.cylinders.iter().any(|c| c.offset[0] == 0.0 && c.profile[1] > 0.0));
+        }
         if radius == 0.05 {
             let atoms: Vec<_> = geom.spheres.iter().map(|s| (Vec3::from_array(s.center), s.radius / 0.25)).collect();
             let direction = crate::unobstructed::best_unobstructed_direction(&atoms, &[], 256);
@@ -2385,13 +2389,14 @@ fn ball_and_stick_multiple_bond_radius_preview() {
         let (raster, trace) = raster_and_trace_at(&mut renderer, &rs, &scene, &camera, 585, 687);
         let error: f64 = raster.pixels().zip(trace.pixels()).map(|(r, t)|
             (0..3).map(|i| r[i].abs_diff(t[i]) as f64).sum::<f64>()).sum();
-        assert!(error / ((585 * 687 * 3) as f64) < 3.0, "radius {radius}: raster/trace mismatch");
+        assert!(error / ((585 * 687 * 3) as f64) < 3.0, "radius {radius}, smoothing {smoothing}: raster/trace mismatch");
         areas.push(raster.pixels().filter(|p| p[0] < 240 || p[1] < 240 || p[2] < 240).count());
         if let Ok(dir) = std::env::var("MOLAR_VIS_TEST_IMAGES") {
             let dir = std::path::Path::new(&dir);
             std::fs::create_dir_all(dir).unwrap();
-            raster.save(dir.join(format!("ballstick_radius_{radius}_raster.png"))).unwrap();
-            trace.save(dir.join(format!("ballstick_radius_{radius}_trace.png"))).unwrap();
+            let prefix = if smoothing > 0.0 { "ballstick_smooth_radius" } else { "ballstick_radius" };
+            raster.save(dir.join(format!("{prefix}_{radius}_raster.png"))).unwrap();
+            trace.save(dir.join(format!("{prefix}_{radius}_trace.png"))).unwrap();
         }
     }
     assert!(areas[0] > areas[1] && areas[1] > areas[2], "radius must change visible bond area: {areas:?}");

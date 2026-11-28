@@ -235,9 +235,10 @@
   playback and browsers keep synchronous geometry. Worker failure disables jobs for that rep.
 
 - **Exact shader and shadow reuse** — AO and soft-shadow disk offsets share a generated
-  constant table while retaining 128 samples. Smooth-bond marching caches unshifted cubic
-  constants per ray; normals, tolerances and the 192-step cap remain unchanged. An explicit
-  diagnostic solver entry point exposes iteration counts. Shadow-map reuse requires identical
+  constant table while retaining 128 samples. The smooth bond flare is the envelope of spheres between an atom and the strand waist.
+  Its power function is quadratic in the sphere parameter. Eliminating that parameter gives
+  a quadratic ray equation for centered strands and a cubic for offset strands. Rasterization,
+  shadow maps, ray tracing and transparency use the same surface and tangent planes. Shadow-map reuse requires identical
   light-camera uniform bytes and ordered visible opaque caster revisions. Unknown/dirty/pending
   geometry falls back to redraw, and map replacement clears the key. Camera-relative lighting
   is included in the key. The deferred shadow application still runs for the current view.

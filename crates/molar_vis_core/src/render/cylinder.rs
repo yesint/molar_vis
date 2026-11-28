@@ -29,7 +29,7 @@ pub struct CylinderInstance {
     /// stay side-by-side and legible from any view angle (never collapsing edge-on).
     /// Single/Unspecified bonds use `[0, 0]` → the shift is a no-op.
     pub offset: [f32; 2],
-    /// Cubic spline join positions/radii; all zero for a straight capsule.
+    /// Centered tangent-circle positions and radii; all zero for a straight capsule.
     pub profile: [f32; 4],
     pub smoothing: f32,
     /// Fraction of bond length occupied by the color transition.

@@ -116,7 +116,22 @@ fn vs_main(@builtin(vertex_index) vidx: u32, @builtin(instance_index) instance: 
     // Screen-perpendicular extent: perpendicular to both the axis and the view
     // direction, so the billboard covers the silhouette width. The view
     // direction is the eye ray (perspective) or constant -Z (orthographic).
-    let mid = (a0 + a1) * 0.5;
+    var proxy0 = a0;
+    var proxy1 = a1;
+    var bound_radius = radius;
+    if (bond_profile_enabled(profile)) {
+        if (dot(lane_shift, lane_shift) == 0.0) {
+            // The centered flare ends at the atom tangent circles. The spheres
+            // are drawn separately, so their full radii need no bond fragments.
+            proxy0 = a0 + d * profile.x;
+            proxy1 = a0 + d * profile.z;
+            bound_radius = max(radius, max(profile.y, profile.w));
+        } else {
+            let radii = bond_profile_atom_radii(seg_len, profile);
+            bound_radius = max(radius, max(radii.x, radii.y)) + length(lane_shift);
+        }
+    }
+    let mid = (proxy0 + proxy1) * 0.5;
     let view_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(mid), camera.params.x > 0.5);
 
     // Build the billboard in the **screen plane** (⊥ view_dir) so it robustly covers
@@ -137,10 +152,8 @@ fn vs_main(@builtin(vertex_index) vidx: u32, @builtin(instance_index) instance: 
     // Oversize by 1.4× so the curved silhouette is fully covered (extra fragments miss
     // the ray test and `discard`); the sphere impostor does the same (1.25×). Extent
     // along the tube = projected half-length + cap; across = the radius.
-    let atom_radii = bond_profile_atom_radii(seg_len, profile);
-    let bound_radius = select(radius, max(max(radius, atom_radii.x), atom_radii.y) + length(lane_shift) + inst.smoothing * min(atom_radii.x, atom_radii.y) / 3.0, bond_profile_enabled(profile));
     let bb = bound_radius * 1.4;
-    let half_axis = 0.5 * abs(dot(a1 - a0, u)); // projected half-length of the tube
+    let half_axis = 0.5 * abs(dot(proxy1 - proxy0, u)); // projected half-length of the tube
     let su = half_axis + bb;
     let sw = bb;
 
@@ -174,7 +187,7 @@ fn vs_main(@builtin(vertex_index) vidx: u32, @builtin(instance_index) instance: 
     // the nearest-by-*distance* axis point along the eye ray, which is wrong for
     // perspective — distance ≠ eye-z — and left early-Z unsound at grazing close-ups.)
     // Since only z matters, x,y are arbitrary.
-    let near_z = max(a0.z, a1.z) + bound_radius;
+    let near_z = max(proxy0.z, proxy1.z) + bound_radius;
     let near_c = camera.proj * vec4<f32>(0.0, 0.0, near_z, 1.0);
     // Guard the near-plane / behind-eye case (w → 0): fall back to depth 0 (the
     // nearest representable depth — a valid lower bound, just no early-Z benefit).
