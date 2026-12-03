@@ -85,6 +85,7 @@ DSSP, geometric selections, …), so you analyze and visualize in one session.
 | `rep.style = …` · `rep.color = …` · `rep.material = …` | live property setters |
 | `rep.select(sel)` | set a representation's selection from a pymolar `Sel` |
 | `rep.width = pixels` | set Lines or Interactions width (at least 1 pixel) |
+| `rep.set_params(**kwargs)` | change geometry parameters for the representation's current style |
 | `mol.add_interactions(partner)` | add contacts against a representation, or a molecule's first representation |
 | `vis.focus(mol, sel)` | frame a selection |
 | `vis.unobstructed_view(rep, zoom_out=1.0, resolution=256)` | search for a clear view that maximizes visible ligand area |
@@ -131,6 +132,26 @@ and are included in saved sessions; call `vis.save_settings()` to store startup 
 `style`, `color` and `material` take the same names as the GUI pickers — e.g. `"vdw"`,
 `"licorice"`, `"ballstick"`, `"cartoon"`, `"surface"`; `"element"`, `"chain"`, `"resid"`,
 `"ss"`; `"Opaque"`, `"Transparent"`, `"Glossy"`, `"Glass"`, …
+
+To highlight a loop in a headless render, give the loop its own cartoon representation
+and increase its coil radius. The viewer applies all parameters in a call together.
+If a name or value is invalid for the current style, Python raises `ValueError` and
+the representation keeps its previous settings.
+
+```python
+loop = mol.add_rep(s("resid 40:55"), style="cartoon", color="ss")
+loop.set_params(coil_radius=0.07)  # nm
+```
+
+| Style | Geometry parameters |
+|---|---|
+| Cartoon | `coil_radius` and `bevel_height` (nm), `ribbon_width` and `ribbon_thickness` (half-width and half-thickness in nm), `cutouts` and `cutout_membrane` (booleans) |
+| Licorice | `bond_radius` (nm), `bond_color_blend` (0–1) |
+| Ball-and-stick | `bond_radius` (nm), `sphere_scale`, `bond_smoothing` and `bond_color_blend` (both 0–1) |
+| VDW | `vdw_scale` or `scale` (radius multiplier) |
+| Lines | `width` (pixels), `bond_color_blend` (0–1) |
+| Surface | `probe` (0–0.3 nm), `quality` (integer, 0–4), `smoothing` (integer, 0–5) |
+| Interactions | `width` (pixels), `glowing_path` and `animate_glowing_path` (booleans) |
 
 **View & camera** — the following camera and display controls apply live:
 

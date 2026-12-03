@@ -191,6 +191,47 @@ impl RepKind {
 }
 
 impl RepParams {
+    /// Apply one scripting parameter to the current style.
+    pub(crate) fn set_named(&mut self, name: &str, value: &serde_json::Value) -> Result<(), String> {
+        let number = |valid: fn(f32) -> bool, range: &str| {
+            value.as_f64().map(|n| n as f32)
+                .filter(|&n| n.is_finite() && valid(n))
+                .ok_or_else(|| format!("{name} must be a finite number {range}"))
+        };
+        let positive = || number(|n| n > 0.0, "greater than zero");
+        let fraction = || number(|n| (0.0..=1.0).contains(&n), "between 0 and 1");
+        let pixels = || number(|n| n >= 1.0, "of at least 1 pixel");
+        let level = |max: u32| value.as_u64().filter(|&n| n <= u64::from(max))
+            .map(|n| n as u32).ok_or_else(|| format!("{name} must be an integer between 0 and {max}"));
+        let boolean = || value.as_bool().ok_or_else(|| format!("{name} must be a boolean"));
+        let style = self.kind();
+        match (self, name) {
+            (Self::Vdw { scale }, "scale" | "vdw_scale") => *scale = positive()?,
+            (Self::Licorice { bond_radius, .. } | Self::BallAndStick { bond_radius, .. }, "bond_radius") =>
+                *bond_radius = positive()?,
+            (Self::BallAndStick { sphere_scale, .. }, "sphere_scale") => *sphere_scale = positive()?,
+            (Self::BallAndStick { bond_smoothing, .. }, "bond_smoothing") => *bond_smoothing = fraction()?,
+            (Self::Lines { bond_color_blend, .. } | Self::Licorice { bond_color_blend, .. }
+                | Self::BallAndStick { bond_color_blend, .. }, "bond_color_blend") => *bond_color_blend = fraction()?,
+            (Self::Cartoon { coil_radius, .. }, "coil_radius") => *coil_radius = positive()?,
+            (Self::Cartoon { ribbon_width, .. }, "ribbon_width") => *ribbon_width = positive()?,
+            (Self::Cartoon { ribbon_thickness, .. }, "ribbon_thickness") => *ribbon_thickness = positive()?,
+            (Self::Cartoon { bevel_height, .. }, "bevel_height") =>
+                *bevel_height = number(|n| n >= 0.0, "greater than or equal to zero")?,
+            (Self::Cartoon { cutouts, .. }, "cutouts") => *cutouts = boolean()?,
+            (Self::Cartoon { cutout_membrane, .. }, "cutout_membrane") => *cutout_membrane = boolean()?,
+            (Self::Surface { probe, .. }, "probe") => *probe = number(|n| (0.0..=0.3).contains(&n), "between 0 and 0.3 nm")?,
+            (Self::Surface { quality, .. }, "quality") => *quality = level(4)?,
+            (Self::Surface { smoothing, .. }, "smoothing") => *smoothing = level(5)?,
+            (Self::Lines { width, .. }, "width") => *width = pixels()?,
+            (Self::Interactions { settings }, "width") => settings.line_width = pixels()?,
+            (Self::Interactions { settings }, "glowing_path") => settings.glowing_path = boolean()?,
+            (Self::Interactions { settings }, "animate_glowing_path") => settings.animate_glowing_path = boolean()?,
+            _ => return Err(format!("{} has no geometry parameter '{name}'", style.label())),
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_glowing_path(&self) -> bool {
         matches!(self, Self::Interactions { settings } if settings.glowing_path)
     }
