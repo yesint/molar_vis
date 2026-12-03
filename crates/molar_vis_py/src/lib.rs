@@ -1347,11 +1347,8 @@ impl RepHandle {
 /// the Python REPL stays responsive. Jobs (add molecules, change reps, …) are sent to
 /// it through the returned [`Visualizer`].
 ///
-/// `visible=False` creates the window **invisible** (`ViewportBuilder::with_visible(false)`,
-/// the same path as the `MOLAR_VIS_DEBUG_HIDDEN` hook), so a scene can be built and rendered
-/// to a file headlessly without popping a window onto the desktop. It still obtains a real
-/// wgpu device, so `Visualizer.render(...)` works; it does need a display server to create
-/// the (hidden) window.
+/// `visible=False` asks the window system to start with a hidden window. Use
+/// `spawn_headless()` to render without a window or display server.
 ///
 /// The window's event loop runs off the main thread (`with_any_thread`), which winit
 /// supports on Linux/Windows; macOS requires the main thread and isn't handled yet.
@@ -1365,7 +1362,6 @@ fn spawn(visible: bool) -> PyResult<Visualizer> {
             .with_title("molar_vis")
             .with_inner_size([1200.0, 800.0]);
         if !visible {
-            // Invisible window: headless render-to-file with no desktop window.
             viewport = viewport.with_visible(false);
         }
         let native_options = eframe::NativeOptions {
@@ -1411,6 +1407,50 @@ fn spawn(visible: bool) -> PyResult<Visualizer> {
     Ok(Visualizer { jobs: tx })
 }
 
+/// Start a viewer that renders images and movies without a window or display server.
+/// The viewer releases its scene when the last client handle is dropped and pending
+/// exports and animations finish.
+#[pyfunction]
+fn spawn_headless(py: Python<'_>) -> PyResult<Visualizer> {
+    use std::sync::atomic::Ordering;
+    let (tx, rx) = std::sync::mpsc::channel::<AppJob>();
+    // Report device/app construction back to Python, so a failure here raises instead of
+    // leaving every later job to fail with "viewer window is closed".
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+
+    lifecycle::spawn_with_stop(move |_, stop| {
+        let egui_ctx = eframe::egui::Context::default();
+        let built = molar_vis_core::headless_render_state().and_then(|rs| {
+            App::new_headless(&egui_ctx, &rs, AppLaunch::default())
+                .map_err(|e| molar_vis_core::error_chain(&*e))
+        });
+        let mut app = match built {
+            Ok(app) => {
+                let _ = ready_tx.send(Ok(()));
+                app
+            }
+            Err(error) => {
+                let _ = ready_tx.send(Err(error));
+                return;
+            }
+        };
+        app.set_jobs(rx);
+        while !stop.load(Ordering::Relaxed) && app.pump_headless(&egui_ctx) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        // Release shared pymolar objects here so their decrefs reach Python at teardown.
+        Python::attach(|_| drop(app));
+    })?;
+
+    match py.detach(move || ready_rx.recv()) {
+        Ok(Ok(())) => Ok(Visualizer { jobs: tx }),
+        Ok(Err(error)) => Err(pyo3::exceptions::PyRuntimeError::new_err(error)),
+        Err(_) => Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "headless viewer thread stopped before it finished starting",
+        )),
+    }
+}
+
 /// The `molar_vis` extension module: pymolar's API + the viewer's.
 #[pymodule]
 fn molar_vis(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -1425,6 +1465,7 @@ fn molar_vis(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RepHandle>()?;
     m.add_class::<MeshHandle>()?;
     m.add_function(wrap_pyfunction!(spawn, m)?)?;
+    m.add_function(wrap_pyfunction!(spawn_headless, m)?)?;
     let shutdown = wrap_pyfunction!(lifecycle::shutdown, m)?;
     m.py().import("atexit")?.call_method1("register", (&shutdown,))?;
     m.add_function(shutdown)?;

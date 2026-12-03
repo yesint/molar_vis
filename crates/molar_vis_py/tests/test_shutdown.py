@@ -31,7 +31,7 @@ atexit.register(audit)
 import molar_vis as mv
 mode = sys.argv[1]
 if mode != 'import':
-    viewer = mv.spawn(visible=False)
+    viewer = mv.spawn_headless() if mode == 'headless' else mv.spawn(visible=False)
     deadline = time.monotonic() + 10
     while viewer_tid is None:
         candidates = []
@@ -53,6 +53,21 @@ if mode != 'import':
         molecule = viewer.add_mol(system)
         molecule.add_rep(system('protein'), style='cartoon')
         viewer.render(sys.argv[2], width=160, height=120)
+    if mode == 'headless':
+        system = mv.System('tests/2lao.pdb')
+        initial_refs = sys.getrefcount(system)
+        molecule = viewer.add_mol(system)
+        motion = viewer.zoom(1.1, duration=0.25)
+        del viewer
+        assert molecule.reps, 'the molecule handle must keep its viewer alive'
+        del molecule
+        motion.wait()
+        assert motion.state == 'completed'
+        deadline = time.monotonic() + 10
+        while Path(f'/proc/self/task/{viewer_tid}').exists():
+            assert time.monotonic() < deadline, 'the last client handle did not release its viewer'
+            time.sleep(0.01)
+        assert sys.getrefcount(system) == initial_refs, 'the discarded viewer retained the System'
     if mode == 'explicit':
         mv._shutdown_viewers()
         mv._shutdown_viewers()
@@ -74,6 +89,9 @@ class ViewerShutdown(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='molar-viewer-exit-') as directory:
             env = {k: v for k, v in os.environ.items() if not k.startswith('MOLAR_VIS_DEBUG_')}
             env['MOLAR_VIS_DEBUG_DEFAULTS'] = '1'
+            if mode == 'headless':
+                env.pop('DISPLAY', None)
+                env.pop('WAYLAND_DISPLAY', None)
             if cold:
                 env['MESA_SHADER_CACHE_DIR'] = str(Path(directory) / 'shader-cache')
             result = subprocess.run(
@@ -98,6 +116,9 @@ class ViewerShutdown(unittest.TestCase):
         for attempt in range(6):
             with self.subTest(attempt=attempt):
                 self.probe('render')
+
+    def test_headless_viewer_finishes_pending_work_and_releases_its_scene(self):
+        self.probe('headless')
 
     def test_explicit_shutdown_is_idempotent_and_rejects_new_viewers(self):
         self.probe('explicit')
