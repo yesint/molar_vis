@@ -157,7 +157,6 @@ impl App {
         let Some(mut job) = self.movie_job.take() else {
             return false;
         };
-        let ctx = ctx.clone();
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             job.handle.cancel();
         }
@@ -171,7 +170,7 @@ impl App {
             self.finish_movie(job, result);
             return true;
         }
-        let result = self.advance_movie(&mut job, &ctx);
+        let result = self.advance_movie(&mut job, ui.as_ref().map(|ui| ui.ctx()));
         if let Some(ui) = ui {
             self.draw_movie_progress(ui, &job);
         }
@@ -184,7 +183,11 @@ impl App {
         true
     }
 
-    fn advance_movie(&mut self, job: &mut MovieJob, ctx: &egui::Context) -> Result<(), String> {
+    fn advance_movie(
+        &mut self,
+        job: &mut MovieJob,
+        preview_ctx: Option<&egui::Context>,
+    ) -> Result<(), String> {
         use std::sync::mpsc::TrySendError;
         if let Some(pixels) = job.pending.take() {
             let tx = job.sink.tx.as_ref().ok_or("encoder input is closed")?;
@@ -221,15 +224,17 @@ impl App {
                 return Err(error);
             }
             let image = readback.read();
-            let preview = egui::ColorImage::from_rgba_unmultiplied(
-                [image.width() as usize, image.height() as usize],
-                image.as_raw(),
-            );
-            if let Some(texture) = &mut job.preview {
-                texture.set(preview, egui::TextureOptions::LINEAR);
-            } else {
-                job.preview =
-                    Some(ctx.load_texture("movie-frame", preview, egui::TextureOptions::LINEAR));
+            if let Some(ctx) = preview_ctx {
+                let preview = egui::ColorImage::from_rgba_unmultiplied(
+                    [image.width() as usize, image.height() as usize],
+                    image.as_raw(),
+                );
+                if let Some(texture) = &mut job.preview {
+                    texture.set(preview, egui::TextureOptions::LINEAR);
+                } else {
+                    job.preview =
+                        Some(ctx.load_texture("movie-frame", preview, egui::TextureOptions::LINEAR));
+                }
             }
             job.pending = Some(image.into_raw());
             return Ok(());
@@ -797,6 +802,49 @@ mod tests {
         dialog.last_frame = 4;
         scene.molecules[0].visible = false;
         assert!(dialog.movie(&scene).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires a native GPU"]
+    fn headless_movie_exports_skip_preview_textures() {
+        let ctx = egui::Context::default();
+        let rs = crate::launch::headless_render_state().unwrap();
+        let mut app = App::new_headless(&ctx, &rs, AppLaunch::default()).unwrap();
+        let movie = Movie {
+            steps: vec![ViewStep {
+                action: ViewAction::Hold,
+                duration: 1.0,
+                easing: Easing::Linear,
+            }],
+            ..Default::default()
+        };
+        let output =
+            std::env::temp_dir().join(format!("molar-vis-headless-movie-{}", std::process::id()));
+        let options = VideoOptions {
+            width: 64,
+            height: 48,
+            fps: 1,
+            png_sequence: true,
+            ..Default::default()
+        };
+        let handle = app.render_movie(&movie, output.clone(), options).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !handle.is_done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "movie export timed out"
+            );
+            app.pump_headless(&ctx);
+            if let Some(job) = &app.movie_job {
+                assert!(
+                    job.preview.is_none(),
+                    "headless export allocated a preview texture"
+                );
+            }
+        }
+        handle.wait().unwrap();
+        assert!(output.join("frame_000000.png").is_file());
+        std::fs::remove_dir_all(output).unwrap();
     }
 
     #[test]

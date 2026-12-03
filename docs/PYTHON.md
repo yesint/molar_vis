@@ -71,6 +71,7 @@ DSSP, geometric selections, …), so you analyze and visualize in one session.
 |---|---|
 | `mv.System(path)`, `s("protein")`, `rmsd(a, b)`, … | the re-exported **pymolar** API (analysis) |
 | `mv.spawn() -> Visualizer` | open a viewer window (non-blocking) |
+| `mv.spawn_headless() -> Visualizer` | render images and movies without a window or display server |
 | `vis.add_mol(system) -> MolHandle` | render a molecule, zero-copy |
 | `vis.mols` | all live molecules, including those opened in the UI or restored from sessions |
 | `vis.load_session(path)` | load saved representations, colors, view settings and molecule sources |

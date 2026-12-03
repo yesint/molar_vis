@@ -45,6 +45,7 @@ pub(super) fn spawn_with_stop(
             "viewer shutdown has already started",
         ));
     }
+    registry.viewers.retain(|viewer| !viewer.thread.is_finished());
     let context = Arc::new(OnceLock::new());
     let ui_context = context.clone();
     let stop = Arc::new(AtomicBool::new(false));

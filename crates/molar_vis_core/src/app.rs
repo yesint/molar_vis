@@ -641,35 +641,48 @@ impl App {
     }
 
     /// Run queued host jobs, releasing the receiver borrow before each callback.
-    fn run_external_jobs(&mut self) {
+    /// Returns whether a sender may still submit work after the queue is drained.
+    fn run_external_jobs(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+
         // Stop draining as soon as a movie starts. Commands behind it remain queued
         // until export has restored the scene, including commands sent in the same batch.
         for _ in 0..1024 {
             #[cfg(not(target_arch = "wasm32"))]
-            if self.movie_job.is_some() { break; }
-            let job = match self.jobs_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                Some(job) => job,
-                None => break,
+            if self.movie_job.is_some() {
+                break;
+            }
+            let Some(rx) = &self.jobs_rx else {
+                return false;
+            };
+            let job = match rx.try_recv() {
+                Ok(job) => job,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return false,
             };
             job(self);
         }
+        true
     }
 
-    /// One tick of the windowless host loop (`molar_vis_py::spawn_headless`): apply the
-    /// jobs Python queued and advance asynchronous loading, with no egui frame and no
-    /// window. That is the whole of `ui()` a headless host needs, because rendering there
-    /// is explicit ([`App::render_to_file`], which builds dirty geometry itself) rather
-    /// than a side effect of painting a frame. Returns true while a load is still in
-    /// flight, which is what a caller waits on instead of a fixed sleep.
+    /// Advance the windowless host. Keep polling while a client can submit jobs or
+    /// an accepted load, movie export, or camera animation still needs the host.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn pump_headless(&mut self, ctx: &egui::Context) -> bool {
-        let loading = self.service_loading(ctx);
-        self.run_external_jobs();
+        self.service_loading(ctx);
+        let connected = self.run_external_jobs();
         // No `ui()` frame runs here to poll shared molecules for host-side edits.
         self.scene.mark_shared_dirty();
         let exporting = self.service_movie_with(ctx, None);
         self.service_animation(ctx);
-        loading || exporting
+        connected
+            || !self.loading_jobs.is_empty()
+            || exporting
+            || self.preview.is_some()
+            || self
+                .background_movie
+                .as_ref()
+                .is_some_and(|job| !job.handle.is_done())
     }
 
     // --- External (native Python module) API, run via `AppJob`s on the UI thread. ---
