@@ -1,12 +1,10 @@
 # Rendering audit implementation results
 
-This log follows the [2026-11-06 audit plan](RENDERING_AUDIT_2026-11-06.md). Each implementation
-change must pass its relevant performance and visual parity checks before it is committed and
-the next change starts. Conditional experiments remain subject to the audit's measurement gates.
+This log records the measurements and decisions from the November 2026 rendering audit.
+The benchmark results below refer to the revisions and workloads tested at the time.
+Commit `f71d5ff` contains the original findings and validation details.
 
-## Current implementation status (2026-11-08)
-
-The implementation plan is not finished. The accepted changes and remaining work are distinct:
+## November 2026 audit results
 
 | Work package | Accepted implementation | Remaining work or rejected experiment |
 | --- | --- | --- |
@@ -27,11 +25,17 @@ The implementation plan is not finished. The accepted changes and remaining work
 | S6, glow geometry | Surface glows omit unused color diffusion. | No remaining implementation in this package. |
 | S7, browser picking | Conservative mesh bounds reject missed meshes. | A triangle BVH remains conditional on hover profiles. |
 
-The user set the remaining implementation order on 2026-11-09:
+The three priorities set on November 9 were still open when checked on December 5, 2026.
 
-1. R4: Cache converted RT geometry per representation and upload only changed ranges.
-2. S1: Add exact surface color replay without rebuilding surface geometry.
-3. R5: Measure envelope-tree degradation and add a calibrated rebuild trigger.
+1. **R4 — Ray-tracing preparation.** A cache miss still gathers and uploads the whole scene.
+   Cache converted geometry per representation and measure upload bytes when camera motion
+   changes a line representation alongside a large static surface.
+2. **S1 — Surface recoloring.** Material edits reuse the mesh, but color changes still rebuild
+   the surface. Reproduce the original color diffusion and refinement averages, and check the
+   resulting colors and atom ownership against a fresh build.
+3. **R5 — Raster envelope trees.** The renderer refits the tree when the primitive count stays
+   constant. Measure traversal and rebuild costs over trajectory motion and frame jumps before
+   choosing a rebuild threshold.
 
 The remaining S4/S5 scheduling, cancellation, and memory-admission work has lower priority.
 Rejected experiments must not be restored without new evidence that resolves their regressions.
