@@ -146,7 +146,9 @@
   blend is "over" on alpha, so the color target then holds **premultiplied** color: egui
   composites it directly over the viewport checkerboard (`paint_checkerboard`), and
   `CaptureReadback::read` un-premultiplies after the SSAA resize (a no-op at alpha 255), so every
-  PNG export path gets straight alpha. The ray tracer keeps premultiplied radiance plus
+  PNG export path gets straight alpha. For sRGB targets with transparency, readback decodes RGB
+  to linear light before filtering and dividing by alpha, then encodes RGB for export.
+  The ray tracer keeps premultiplied radiance plus
   coverage in the accumulator's `.w` (misses add the zero backdrop with coverage
   `fog_color.a`; `fog_coverage` scales opaque hits and transparent-layer opacity) and the
   resolve writes that coverage as alpha. The MP4 sink composites onto black

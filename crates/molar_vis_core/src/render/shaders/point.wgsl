@@ -57,7 +57,7 @@ struct OitOut {
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
     if dot(in.uv, in.uv) > 1.0 { discard; }
-    let a = in.color.a;
+    let a = in.color.a * depth_cue_alpha(-in.eye_z, camera.cue, camera.fog_color);
     let w = transparency_weight(-in.eye_z, a, camera.depth_range.xy);
     var out: OitOut;
     out.accum = vec4<f32>(color(in) * a, a) * w;

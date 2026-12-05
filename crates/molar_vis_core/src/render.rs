@@ -514,8 +514,8 @@ pub struct CaptureReadback {
     render: [u32; 2],
     /// Padded bytes-per-row in `buffer` (256-byte aligned).
     padded_bpr: u32,
-    /// Whether the color format is BGRA (swizzle B↔R into RGBA on read).
-    bgra: bool,
+    /// Source texture format, including its channel order and transfer function.
+    format: wgpu::TextureFormat,
     /// Set by the `map_async` callback; only *read* on wasm (`is_ready`), since native
     /// drives the map with a blocking `device.poll(Wait)` instead.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -540,11 +540,12 @@ impl CaptureReadback {
         let (rw, rh) = (self.render[0] as usize, self.render[1] as usize);
         let row = rw * 4;
         let mut rgba = vec![0u8; row * rh];
+        let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
         for y in 0..rh {
             let base = y * self.padded_bpr as usize;
             let src = &data[base..base + row];
             let dst = &mut rgba[y * row..y * row + row];
-            if self.bgra {
+            if bgra {
                 for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
                     d[0] = s[2];
                     d[1] = s[1];
@@ -559,19 +560,38 @@ impl CaptureReadback {
         self.buffer.unmap();
         let full = image::RgbaImage::from_raw(self.render[0], self.render[1], rgba)
             .expect("readback buffer matches render size");
-        let mut img = if self.render == self.out {
-            full
-        } else {
-            image::imageops::resize(
-                &full,
-                self.out[0],
-                self.out[1],
-                image::imageops::FilterType::Triangle,
-            )
-        };
-        unpremultiply(&mut img);
-        img
+        finish_capture(full, self.out, self.format.is_srgb())
     }
+}
+
+fn finish_capture(full: image::RgbaImage, out: [u32; 2], srgb: bool) -> image::RgbaImage {
+    use image::imageops::{resize, FilterType};
+    let size = (out[0], out[1]);
+    if srgb && full.pixels().any(|p| p[3] < 255) {
+        use egui::ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8, linear_u8_from_linear_f32};
+        // The GPU premultiplies before sRGB encoding. Filter and divide by coverage in linear light.
+        let decode: [f32; 256] = std::array::from_fn(|i| linear_f32_from_gamma_u8(i as u8));
+        let linear = image::Rgba32FImage::from_fn(full.width(), full.height(), |x, y| {
+            let [r, g, b, a] = full.get_pixel(x, y).0;
+            image::Rgba([decode[r as usize], decode[g as usize], decode[b as usize], f32::from(a) / 255.0])
+        });
+        drop(full);
+        let filtered = if linear.dimensions() == size { linear } else {
+            resize(&linear, out[0], out[1], FilterType::Triangle)
+        };
+        return image::RgbaImage::from_fn(out[0], out[1], |x, y| {
+            let [r, g, b, a] = filtered.get_pixel(x, y).0;
+            let alpha = linear_u8_from_linear_f32(a);
+            if alpha == 0 { return image::Rgba([0; 4]); }
+            let encode = |c: f32| gamma_u8_from_linear_f32(c / a);
+            image::Rgba([encode(r), encode(g), encode(b), alpha])
+        });
+    }
+    let mut img = if full.dimensions() == size { full } else {
+        resize(&full, out[0], out[1], FilterType::Triangle)
+    };
+    unpremultiply(&mut img);
+    img
 }
 
 /// Convert the render target's premultiplied RGB to the straight alpha PNG expects.
@@ -2233,11 +2253,7 @@ impl SceneRenderer {
             if let Err(e) = res { *map_error.lock().unwrap() = Some(format!("GPU readback failed: {}", crate::errors::error_chain(&e))); }
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
-        let bgra = matches!(
-            self.color_format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
-        CaptureReadback { buffer, out, render, padded_bpr, bgra, ready, error }
+        CaptureReadback { buffer, out, render, padded_bpr, format: color_tex.format(), ready, error }
     }
 
     /// Large native searches use compute; small selections and unsupported devices
