@@ -935,6 +935,25 @@ impl App {
         }
     }
 
+    /// Validate all supplied geometry parameters before changing the representation.
+    pub fn set_rep_params(
+        &mut self, mol: usize, rep: usize, updates: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        let molecule = self.scene.molecules.get_mut(mol).ok_or("no such molecule")?;
+        let representation = molecule.reps.get_mut(rep).ok_or("no such representation")?;
+        let mut params = representation.params;
+        for (name, value) in updates {
+            params.set_named(name, value)?;
+        }
+        if params != representation.params {
+            representation.params = params;
+            representation.geom_dirty = true;
+            molecule.hover_detail_dirty = true;
+            self.view_dirty = true;
+        }
+        Ok(())
+    }
+
     /// Set representation `(mol, rep)`'s line width in pixels. Supported by the **Lines**
     /// style (`RepParams::Lines { width, bond_color_blend }`) and the **Interactions** style (dashed-line
     /// width, `InteractionSettings::line_width`); every other style has no line width and

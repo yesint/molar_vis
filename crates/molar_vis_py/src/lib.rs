@@ -25,7 +25,7 @@ use std::sync::mpsc::Sender;
 mod lifecycle;
 
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBool, PyBytes, PyDict};
 
 use molar::prelude::{Sel, SelectionDef, SelectionExpr, State, Topology};
 use molar_python::{Sel as PySel, System as PySystem};
@@ -1329,8 +1329,35 @@ impl RepHandle {
         query_job(&self.jobs, py, move |app| { let (mi, ri) = app.resolve_rep(mol, rep)?; app.set_rep_material(mi, ri, &v) })
     }
 
-    /// Set the line width in pixels (Lines / Interactions styles only; other styles ignore
-    /// it with a logged warning).
+    /// Change geometry parameters for the current style, e.g. `rep.set_params(coil_radius=0.07)`.
+    /// An invalid parameter raises ValueError and leaves the representation unchanged.
+    #[pyo3(signature = (**kwargs))]
+    fn set_params(&self, py: Python<'_>, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
+        let mut updates = serde_json::Map::new();
+        if let Some(kwargs) = kwargs {
+            for (key, value) in kwargs {
+                let name: String = key.extract()?;
+                let scalar = if value.is_instance_of::<PyBool>() {
+                    serde_json::Value::from(value.extract::<bool>()?)
+                } else if let Ok(n) = value.extract::<i64>() {
+                    serde_json::Value::from(n)
+                } else {
+                    let n = value.extract::<f64>().map_err(|_| {
+                        PyValueError::new_err(format!("{name} must be a number or a boolean"))
+                    })?;
+                    serde_json::Value::from(n)
+                };
+                updates.insert(name, scalar);
+            }
+        }
+        let (mol, rep) = (self.mol, self.rep);
+        query_job(&self.jobs, py, move |app| {
+            let (mi, ri) = app.resolve_rep(mol, rep)?;
+            Ok(app.set_rep_params(mi, ri, &updates))
+        })?.map_err(PyValueError::new_err)
+    }
+
+    /// Set the line width in pixels for a Lines or Interactions representation.
     #[setter]
     fn set_width(&self, py: Python<'_>, value: f32) -> PyResult<()> {
         let (mol, rep) = (self.mol, self.rep);
