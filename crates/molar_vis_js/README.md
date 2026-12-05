@@ -15,6 +15,7 @@ rep.style = "lines";                 // setters apply live
 vis.rotate(30, 15);
 vis.projection("perspective");
 vis.background_gradient([0.02, 0.02, 0.06], [0.10, 0.12, 0.20]);
+vis.background_transparent();   // exported PNGs keep alpha
 ```
 
 ## Embedded file previews

@@ -24,7 +24,11 @@ struct Camera {
 // grows. cue = [near, far, strength, mode]; mode 0 = linear, 1 = exp, 2 = exp2.
 // All curves are normalized to reach full fog at the far plane, scaled by strength.
 fn apply_fog(color: vec3<f32>, eye_z: f32) -> vec3<f32> {
-    return depth_cue(color, -eye_z, camera.cue, camera.fog_color.rgb);
+    return depth_cue(color, -eye_z, camera.cue, camera.fog_color);
+}
+
+fn fog_alpha(eye_z: f32) -> f32 {
+    return depth_cue_alpha(-eye_z, camera.cue, camera.fog_color);
 }
 
 struct Instance {
@@ -189,7 +193,8 @@ fn compute_hit(in: VsOut) -> Hit {
     var lit = shade_material(in.color.rgb, normal, view_dir, unpack_mat(in.mat), false, in.mat);
     lit = apply_outline(lit, normal, view_dir, in.mat);
 
-    return Hit(hit, select(apply_fog(lit, hit.z), lit, material_kind(in.mat) == MATERIAL_FLAT_OUTLINE), in.color.a, clip.z / clip.w, hit.z, normal, view_dir);
+    let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
+    return Hit(hit, select(apply_fog(lit, hit.z), lit, unfogged), in.color.a, clip.z / clip.w, hit.z, normal, view_dir);
 }
 
 // Additive cyan "rim glow" used to highlight the active (pending) selection: the
@@ -222,7 +227,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
     var out: OpaqueOut;
     out.depth = h.depth;
     out.color = vec4<f32>(h.color, h.alpha);
-    out.normal = vec4<f32>(h.normal, material_effects(in.mat));
+    out.normal = vec4<f32>(h.normal, normal_tag(in.mat));
     return out;
 }
 
@@ -254,11 +259,12 @@ struct OitOut {
 fn fs_oit(in: VsOut) -> OitOut {
     let h = compute_hit(in);
     if (envelope_hidden(h.position, in.instance, false)) { discard; }
-    let w = oit_weight(h.eye_z, h.alpha);
+    let a = h.alpha * select(fog_alpha(h.eye_z), 1.0, material_kind(in.mat) == MATERIAL_FLAT_OUTLINE);
+    let w = oit_weight(h.eye_z, a);
     var out: OitOut;
     out.depth = h.depth;
-    out.accum = vec4<f32>(h.color * h.alpha, h.alpha) * w;
-    out.reveal = h.alpha;
+    out.accum = vec4<f32>(h.color * a, a) * w;
+    out.reveal = a;
     return out;
 }
 

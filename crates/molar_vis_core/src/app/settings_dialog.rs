@@ -647,6 +647,7 @@ pub(super) fn settings_page_view(
                 ui.label(bold_name(ui, "Background"));
                 ui.radio_value(&mut v.background.kind, BgKind::Solid, "Solid");
                 ui.radio_value(&mut v.background.kind, BgKind::Gradient, "Gradient");
+                ui.radio_value(&mut v.background.kind, BgKind::Transparent, "Transparent");
             });
             ui.horizontal(|ui| match v.background.kind {
                 BgKind::Solid => {
@@ -658,6 +659,13 @@ pub(super) fn settings_page_view(
                     color_submenu(ui, "set_bg_top", &mut v.background.top, palette);
                     ui.label("Bottom");
                     color_submenu(ui, "set_bg_bot", &mut v.background.bottom, palette);
+                }
+                BgKind::Transparent => {
+                    ui.label(
+                        egui::RichText::new("PNG images keep alpha; MP4 movies show black.")
+                            .small()
+                            .weak(),
+                    );
                 }
             });
 

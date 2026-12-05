@@ -133,6 +133,26 @@
   behind the geometry without perturbing the depth the SSAO/shadow passes read). Depth-cue fog fades
   geometry toward `background.fog_color()` (the solid color, or the gradient midpoint) — passed to
   `CameraUniform` in place of the old `BG` const. `MOLAR_VIS_DEBUG_BG=gradient`.
+  **Transparent** (`BgKind::Transparent`) clears to (0,0,0,0) and sets `fog_color.a = 0`, the
+  shaders' fog-mode flag: `depth_cue` mixes RGB by `fog.a`, so fog makes far geometry
+  see-through instead of tinted. The opaque pass must not fade alpha itself: it blends "over"
+  with depth writes, so a faded far atom drawn first would show through a nearer one, but not
+  when drawn second. Instead the SSAO pass (`fog_fade` makes it run) scales the opaque RGBA by
+  `1 - fog(depth)` after the depth test, so only the nearest surface fades, as in the ray
+  tracer. The opaque pass writes `normal_tag` -1 into the normal alpha for unfogged surfaces
+  (flat outline, glowing paths), and the SSAO pass skips the fade there. OIT layers fold
+  `depth_cue_alpha` into their own alpha. WebGL2 has no SSAO pass, so there the opaque
+  geometry does not fade. Every
+  blend is "over" on alpha, so the color target then holds **premultiplied** color: egui
+  composites it directly over the viewport checkerboard (`paint_checkerboard`), and
+  `CaptureReadback::read` un-premultiplies after the SSAA resize (a no-op at alpha 255), so every
+  PNG export path gets straight alpha. For sRGB targets with transparency, readback decodes RGB
+  to linear light before filtering and dividing by alpha, then encodes RGB for export.
+  The ray tracer keeps premultiplied radiance plus
+  coverage in the accumulator's `.w` (misses add the zero backdrop with coverage
+  `fog_color.a`; `fog_coverage` scales opaque hits and transparent-layer opacity) and the
+  resolve writes that coverage as alpha. The MP4 sink composites onto black
+  (`video::composite_on_black`); PNG sequences keep alpha.
 - **Scene graph** — N molecules × M reps. Each rep has a molar **selection string**
   compiled to atom indices (`compile_selection` → `system.select`). Geometry is built
   only for selected atoms (and bonds whose endpoints are both selected).

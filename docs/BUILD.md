@@ -106,7 +106,7 @@ WebGL render, so it's verifiable headlessly even without a GPU; only the pixels 
   `MOLAR_VIS_DEBUG_AO[=strength]` (enable screen-space ambient occlusion),
   `MOLAR_VIS_DEBUG_SHADOW[=strength]` (enable real-time cast shadows) +
   `MOLAR_VIS_DEBUG_SHADOW_SOFT=<0..1>` (set shadow softness in both renderers),
-  `MOLAR_VIS_DEBUG_BG=gradient|white` (set a gradient / white viewport background),
+  `MOLAR_VIS_DEBUG_BG=gradient|white|transparent` (set a gradient / white / transparent viewport background),
   `MOLAR_VIS_DEBUG_PERSP=1` (force perspective projection) +
   `MOLAR_VIS_DEBUG_ZOOM=<factor>` (dolly out by `factor`),
   `MOLAR_VIS_DEBUG_VIEWMENU=1` (open the compact viewer-settings popup at startup),

@@ -3098,3 +3098,179 @@ fn procedural_line_dashes_match_explicit_segments() {
         }
     }
 }
+
+#[test]
+fn unpremultiply_restores_straight_alpha() {
+    let mut img = image::RgbaImage::from_raw(3, 1, vec![100, 50, 25, 128, 7, 8, 9, 255, 0, 0, 0, 0]).unwrap();
+    unpremultiply(&mut img);
+    assert_eq!(img.as_raw(), &vec![199, 100, 50, 128, 7, 8, 9, 255, 0, 0, 0, 0]);
+}
+
+#[test]
+#[ignore = "requires GPU; checks transparent-background alpha in raster and ray tracing"]
+fn transparent_background_keeps_alpha_in_raster_and_trace() {
+    let mut rs = gpu();
+    for format in [wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8UnormSrgb] {
+        rs.target_format = format;
+        check_transparent_capture(&rs);
+    }
+}
+
+fn check_transparent_capture(rs: &RenderState) {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let mut renderer = SceneRenderer::new(rs, &crate::settings::RenderingSettings { ssaa: 2, shadow_res: 256, ..Default::default() });
+    let near = Vec3::new(-0.12, 0.0, 0.25);
+    let far = Vec3::new(0.12, 0.0, -0.25);
+    let mut scene = Scene::default();
+    scene.add(crate::data::RawMolecule::single_atom("pair", Atom::new().with_name("C").guess(), near).unwrap(),
+        &crate::settings::RepDefaults::default());
+    scene.molecules[0].add_atom(&Atom::new().with_name("C").guess(), far);
+    populate_rep(&renderer, rs, &mut scene, RepKind::Vdw, Material::Opaque);
+    let mut camera = Camera::frame_bbox(Vec3::new(-0.35, -0.25, -0.45), Vec3::new(0.35, 0.25, 0.45), 0.9);
+    camera.projection = Projection::Orthographic;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    camera.depth_cue.enabled = false;
+    let (w, h) = (320u32, 240u32);
+    let project = |p: Vec3| {
+        let c = camera.proj(w as f32 / h as f32) * camera.view() * p.extend(1.0);
+        (((c.x / c.w * 0.5 + 0.5) * w as f32) as u32, ((0.5 - c.y / c.w * 0.5) * h as f32) as u32)
+    };
+    let (near_px, far_px) = (project(near), project(far));
+    let dir = std::env::temp_dir().join("transparent-background").join(format!("{:?}", rs.target_format));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // A solid background stays fully opaque everywhere.
+    let (raster, trace) = raster_and_trace_at(&mut renderer, rs, &scene, &camera, w, h);
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        assert!(image.pixels().all(|p| p[3] == 255), "{mode}: solid background lost opacity");
+    }
+
+    camera.background.kind = BgKind::Transparent;
+    let (raster, trace) = raster_and_trace_at(&mut renderer, rs, &scene, &camera, w, h);
+    let unfogged = [raster.clone(), trace.clone()];
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        image.save(dir.join(format!("{mode}_plain.png"))).unwrap();
+        assert_eq!(image.get_pixel(2, 2)[3], 0, "{mode}: empty corner must be transparent");
+        assert_eq!(image.get_pixel(near_px.0, near_px.1)[3], 255, "{mode}: near atom must be opaque");
+        assert_eq!(image.get_pixel(far_px.0, far_px.1)[3], 255, "{mode}: far atom must be opaque without fog");
+        let edges = image.pixels().filter(|p| p[3] > 0 && p[3] < 255).count();
+        assert!(edges > 0, "{mode}: antialiased edges should be partly transparent");
+    }
+
+    // Fog fades the far atom's alpha, not its color.
+    camera.depth_cue = crate::camera::DepthCue { enabled: true, start: 0.0, strength: 0.8, ..Default::default() };
+    let (raster, trace) = raster_and_trace_at(&mut renderer, rs, &scene, &camera, w, h);
+    for ((mode, image), plain) in [("raster", &raster), ("trace", &trace)].into_iter().zip(&unfogged) {
+        image.save(dir.join(format!("{mode}_fog.png"))).unwrap();
+        let (n, f) = (image.get_pixel(near_px.0, near_px.1), image.get_pixel(far_px.0, far_px.1));
+        assert!(f[3] < 200 && n[3] > f[3].saturating_add(40), "{mode}: fog must lower far alpha (near {n:?}, far {f:?})");
+        let p = plain.get_pixel(far_px.0, far_px.1);
+        for c in 0..3 {
+            assert!(f[c].abs_diff(p[c]) <= 12, "{mode}: fog must not tint the far atom ({f:?} vs {p:?})");
+        }
+    }
+
+    // A transparent material over a transparent background is partly covered and not darkened.
+    camera.depth_cue.enabled = false;
+    populate_rep(&renderer, rs, &mut scene, RepKind::Vdw, Material::Transparent);
+    let (raster, trace) = raster_and_trace_at(&mut renderer, rs, &scene, &camera, w, h);
+    for ((mode, image), plain) in [("raster", &raster), ("trace", &trace)].into_iter().zip(&unfogged) {
+        image.save(dir.join(format!("{mode}_glass.png"))).unwrap();
+        let (n, p) = (image.get_pixel(near_px.0, near_px.1), plain.get_pixel(near_px.0, near_px.1));
+        assert!(n[3] > 20 && n[3] < 235, "{mode}: transparent rep coverage {n:?}");
+        let (lum, plain_lum) = (n[0] as u32 + n[1] as u32 + n[2] as u32, p[0] as u32 + p[1] as u32 + p[2] as u32);
+        assert!(lum * 2 > plain_lum, "{mode}: transparent rep darkened by the empty backdrop ({n:?} vs {p:?})");
+    }
+}
+
+#[test]
+#[ignore = "requires GPU; transparent-background fog must not depend on draw order"]
+fn transparent_background_fog_ignores_draw_order() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings { ssaa: 2, shadow_res: 256, ..Default::default() });
+    // Two atoms that overlap on screen: the near one hides part of the far one.
+    let near = Vec3::new(-0.06, 0.0, 0.12);
+    let far = Vec3::new(0.06, 0.0, -0.12);
+    let mut camera = Camera::frame_bbox(Vec3::new(-0.3, -0.22, -0.32), Vec3::new(0.3, 0.22, 0.32), 0.9);
+    camera.projection = Projection::Orthographic;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    camera.depth_cue = crate::camera::DepthCue { enabled: true, start: 0.0, strength: 0.85, ..Default::default() };
+    camera.background.kind = BgKind::Transparent;
+    let (w, h) = (320u32, 240u32);
+    let project = |p: Vec3| {
+        let c = camera.proj(w as f32 / h as f32) * camera.view() * p.extend(1.0);
+        (((c.x / c.w * 0.5 + 0.5) * w as f32) as u32, ((0.5 - c.y / c.w * 0.5) * h as f32) as u32)
+    };
+    // Inside the near atom, in front of the far one.
+    let overlap = project(Vec3::new(0.02, 0.0, 0.0));
+    let far_px = project(far + Vec3::new(0.1, 0.0, 0.0));
+    let render = |renderer: &mut SceneRenderer, order: [Vec3; 2], material: Material| {
+        let mut scene = Scene::default();
+        scene.add(crate::data::RawMolecule::single_atom("pair", Atom::new().with_name("C").guess(), order[0]).unwrap(),
+            &crate::settings::RepDefaults::default());
+        scene.molecules[0].add_atom(&Atom::new().with_name("C").guess(), order[1]);
+        populate_rep(renderer, &rs, &mut scene, RepKind::Vdw, material);
+        raster_and_trace_at(renderer, &rs, &scene, &camera, w, h)
+    };
+
+    let (near_first, trace) = render(&mut renderer, [near, far], Material::Opaque);
+    let (far_first, _) = render(&mut renderer, [far, near], Material::Opaque);
+    let worst = near_first.pixels().zip(far_first.pixels())
+        .flat_map(|(a, b)| (0..4).map(move |c| a[c].abs_diff(b[c]))).max().unwrap();
+    assert!(worst <= 2, "raster depends on draw order (max channel difference {worst})");
+    let (r, t) = (near_first.get_pixel(overlap.0, overlap.1), trace.get_pixel(overlap.0, overlap.1));
+    assert!(r[3] < 250, "fog must fade the near atom ({r:?})");
+    assert!(r[3].abs_diff(t[3]) <= 12, "raster coverage must match the ray tracer ({r:?} vs {t:?})");
+    let (r, t) = (near_first.get_pixel(far_px.0, far_px.1), trace.get_pixel(far_px.0, far_px.1));
+    assert!(r[3] < 200 && r[3].abs_diff(t[3]) <= 12, "far atom coverage ({r:?} vs {t:?})");
+
+    // Flat outline is never fogged, so it stays opaque in both renderers.
+    let (raster, trace) = render(&mut renderer, [near, far], Material::FlatOutline);
+    for (mode, image) in [("raster", &raster), ("trace", &trace)] {
+        let p = image.get_pixel(far_px.0, far_px.1);
+        assert_eq!(p[3], 255, "{mode}: flat outline must not fade ({p:?})");
+    }
+}
+
+#[test]
+fn srgb_capture_preserves_color_at_a_supersampled_edge() {
+    // An opaque sample next to an uncovered sample keeps its RGB at half coverage.
+    let samples = image::RgbaImage::from_raw(2, 1, vec![191, 100, 40, 255, 0, 0, 0, 0]).unwrap();
+    let result = finish_capture(samples, [1, 1], true);
+    assert_eq!(result.get_pixel(0, 0).0, [191, 100, 40, 128]);
+}
+
+#[test]
+#[ignore = "requires GPU; checks depth cueing on a translucent PLY point mesh"]
+fn transparent_background_fades_translucent_points() {
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings::default());
+    let mut scene = crate::mesh::tests::scene();
+    let mut mesh = crate::mesh::tests::triangle();
+    mesh.state.style = crate::mesh::MeshStyle::Points;
+    mesh.state.point_size = 10.0;
+    mesh.state.material = crate::material::Material::Transparent;
+    mesh.gpu = renderer.upload(&rs, &mesh.draw_geometry());
+    scene.molecules[0].meshes.push(mesh);
+
+    let mut camera = Camera::frame_bbox(Vec3::splat(-1.0), Vec3::splat(1.0), 0.8);
+    camera.projection = Projection::Orthographic;
+    camera.background.kind = BgKind::Transparent;
+    let mut max_alpha = |enabled| {
+        camera.depth_cue = crate::camera::DepthCue { enabled, start: 0.0, strength: 1.0, ..Default::default() };
+        let capture = renderer.capture_begin(
+            &rs, 200, 200, camera.view(), camera.proj(1.0), false, camera.cue_uniform(),
+            camera.ao_uniform(), camera.shadow_uniform(), camera.background, camera.eye_depth_range(), &scene,
+        );
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        capture.read().pixels().map(|p| p[3]).max().unwrap()
+    };
+    let plain = max_alpha(false);
+    let fogged = max_alpha(true);
+    assert!(fogged > 0 && fogged < plain, "point alpha with fog {fogged}, without fog {plain}");
+}

@@ -286,6 +286,13 @@ fn opaque_targets(color_format: wgpu::TextureFormat, normal_target: bool) -> Vec
     ]
 }
 
+/// Whether the SSAO pass must fade opaque coverage by depth-cue fog: a transparent
+/// background with fog on. The fade runs after the depth test, so it affects only the
+/// nearest surface (as in the ray tracer) and does not depend on draw order.
+fn fog_fade(background: crate::camera::Background, cue: [f32; 4]) -> bool {
+    background.is_transparent() && cue[2] > 0.0
+}
+
 fn has_transparent_geometry(scene: &Scene) -> bool {
     scene.molecules.iter().any(|m| {
         m.visible && (m.reps.iter().any(|r| r.visible && (r.material.is_transparent() || r.params.has_glowing_path()))
@@ -507,8 +514,8 @@ pub struct CaptureReadback {
     render: [u32; 2],
     /// Padded bytes-per-row in `buffer` (256-byte aligned).
     padded_bpr: u32,
-    /// Whether the color format is BGRA (swizzle B↔R into RGBA on read).
-    bgra: bool,
+    /// Source texture format, including its channel order and transfer function.
+    format: wgpu::TextureFormat,
     /// Set by the `map_async` callback; only *read* on wasm (`is_ready`), since native
     /// drives the map with a blocking `device.poll(Wait)` instead.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -533,11 +540,12 @@ impl CaptureReadback {
         let (rw, rh) = (self.render[0] as usize, self.render[1] as usize);
         let row = rw * 4;
         let mut rgba = vec![0u8; row * rh];
+        let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
         for y in 0..rh {
             let base = y * self.padded_bpr as usize;
             let src = &data[base..base + row];
             let dst = &mut rgba[y * row..y * row + row];
-            if self.bgra {
+            if bgra {
                 for (s, d) in src.chunks_exact(4).zip(dst.chunks_exact_mut(4)) {
                     d[0] = s[2];
                     d[1] = s[1];
@@ -552,15 +560,54 @@ impl CaptureReadback {
         self.buffer.unmap();
         let full = image::RgbaImage::from_raw(self.render[0], self.render[1], rgba)
             .expect("readback buffer matches render size");
-        if self.render == self.out {
-            full
-        } else {
-            image::imageops::resize(
-                &full,
-                self.out[0],
-                self.out[1],
-                image::imageops::FilterType::Triangle,
-            )
+        finish_capture(full, self.out, self.format.is_srgb())
+    }
+}
+
+fn finish_capture(full: image::RgbaImage, out: [u32; 2], srgb: bool) -> image::RgbaImage {
+    use image::imageops::{resize, FilterType};
+    let size = (out[0], out[1]);
+    if srgb && full.pixels().any(|p| p[3] < 255) {
+        use egui::ecolor::{gamma_u8_from_linear_f32, linear_f32_from_gamma_u8, linear_u8_from_linear_f32};
+        // The GPU premultiplies before sRGB encoding. Filter and divide by coverage in linear light.
+        let decode: [f32; 256] = std::array::from_fn(|i| linear_f32_from_gamma_u8(i as u8));
+        let linear = image::Rgba32FImage::from_fn(full.width(), full.height(), |x, y| {
+            let [r, g, b, a] = full.get_pixel(x, y).0;
+            image::Rgba([decode[r as usize], decode[g as usize], decode[b as usize], f32::from(a) / 255.0])
+        });
+        drop(full);
+        let filtered = if linear.dimensions() == size { linear } else {
+            resize(&linear, out[0], out[1], FilterType::Triangle)
+        };
+        return image::RgbaImage::from_fn(out[0], out[1], |x, y| {
+            let [r, g, b, a] = filtered.get_pixel(x, y).0;
+            let alpha = linear_u8_from_linear_f32(a);
+            if alpha == 0 { return image::Rgba([0; 4]); }
+            let encode = |c: f32| gamma_u8_from_linear_f32(c / a);
+            image::Rgba([encode(r), encode(g), encode(b), alpha])
+        });
+    }
+    let mut img = if full.dimensions() == size { full } else {
+        resize(&full, out[0], out[1], FilterType::Triangle)
+    };
+    unpremultiply(&mut img);
+    img
+}
+
+/// Convert the render target's premultiplied RGB to the straight alpha PNG expects.
+///
+/// Every pass blends "over" with alpha, so a target cleared to transparent black holds
+/// premultiplied color. The SSAA resize must run before this (averaging premultiplied color
+/// is the correct filter). Opaque pixels (alpha 255) are unchanged, so this is a no-op for
+/// solid and gradient backgrounds.
+pub(crate) fn unpremultiply(img: &mut image::RgbaImage) {
+    for p in img.pixels_mut() {
+        let a = p.0[3] as u32;
+        if a == 0 || a == 255 {
+            continue;
+        }
+        for c in &mut p.0[..3] {
+            *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
         }
     }
 }
@@ -1586,14 +1633,14 @@ impl SceneRenderer {
     }
 
     /// Return whether deferred effects run and whether the opaque pass needs normals.
-    fn effect_targets(&self, scene: &Scene, ao: [f32; 4], shadow: [f32; 4]) -> (bool, bool) {
+    fn effect_targets(&self, scene: &Scene, ao: [f32; 4], shadow: [f32; 4], fog_fade: bool) -> (bool, bool) {
         let material_ao = scene.molecules.iter().any(|mol| mol.visible && (
             mol.reps.iter().any(|rep| rep.visible && rep.material.preset() == crate::material::Material::MolecularNodes)
             || mol.meshes.iter().any(|m| m.state.visible && m.state.material.preset() == crate::material::Material::MolecularNodes)
         ));
         // Enabled global AO at zero strength suppresses intrinsic material AO.
         let effects = self.ssao_pipeline.is_some()
-            && ((ao[3] > 0.5 && ao[2] > 0.0) || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao));
+            && (fog_fade || (ao[3] > 0.5 && ao[2] > 0.0) || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao));
         // On the measured late-depth path, removing an analytic impostor's
         // second output can slow its fragment shader. Keep that path unchanged;
         // mesh-only scenes and early-depth impostors can omit the unused target.
@@ -1652,7 +1699,7 @@ impl SceneRenderer {
         if render_size != self.targets.size {
             self.targets = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
                 render_size, self.oit_enabled && has_transparent_geometry(scene),
-                self.effect_targets(scene, ao, shadow).1);
+                self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
             // The SSAO bind group references the (new) depth view → recreate it.
             self.ssao_bind_group = make_ssao_bind_group(
                 &rs.device,
@@ -1792,7 +1839,8 @@ impl SceneRenderer {
         // Opaque-only targets keep minimal valid textures for the unused bindings.
         if use_oit { self.targets.ensure_oit(&rs.device, &self.oit_bgl); }
 
-        let (effects, normals) = self.effect_targets(scene, ao, shadow);
+        let fade = fog_fade(background, cue);
+        let (effects, normals) = self.effect_targets(scene, ao, shadow, fade);
         if normals && self.targets.ensure_normal(&rs.device) {
             self.ssao_bind_group = make_ssao_bind_group(&rs.device, &self.ssao_bgl,
                 &self.targets.depth_view, &self.targets.normal_view, &self.ssao_buf,
@@ -1891,8 +1939,9 @@ impl SceneRenderer {
 
         // Pass 1.5 — SSAO + cast shadows: read the opaque depth and multiply-blend a
         // darkening factor (ambient occlusion × cast-shadow term) onto the opaque
-        // color, before transparent geometry is composited over it. Skipped when
-        // both AO and shadows are off and no material supplies intrinsic AO.
+        // color, before transparent geometry is composited over it. Over a transparent
+        // background with fog on, it also fades the opaque coverage (`fog_fade`). Skipped
+        // when none of these apply and no material supplies intrinsic AO.
         // AO with strength 0 (when disabled) is a no-op
         // so the pass can run for shadows alone.
         if effects {
@@ -1906,6 +1955,8 @@ impl SceneRenderer {
                 shadow,
                 render_size,
                 1.0 / self.shadow_res as f32,
+                cue,
+                fade,
             );
             rs.queue.write_buffer(&self.ssao_buf, 0, bytemuck::bytes_of(&su));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2108,7 +2159,7 @@ impl SceneRenderer {
         // until it completes — even though its Rust handle is dropped here.
         let temp = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
             render_size, self.oit_enabled && has_transparent_geometry(scene),
-            self.effect_targets(scene, ao, shadow).1);
+            self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
         let temp_ssao = make_ssao_bind_group(
             &rs.device,
             &self.ssao_bgl,
@@ -2202,11 +2253,7 @@ impl SceneRenderer {
             if let Err(e) = res { *map_error.lock().unwrap() = Some(format!("GPU readback failed: {}", crate::errors::error_chain(&e))); }
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
-        let bgra = matches!(
-            self.color_format,
-            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
-        );
-        CaptureReadback { buffer, out, render, padded_bpr, bgra, ready, error }
+        CaptureReadback { buffer, out, render, padded_bpr, format: color_tex.format(), ready, error }
     }
 
     /// Large native searches use compute; small selections and unsupported devices

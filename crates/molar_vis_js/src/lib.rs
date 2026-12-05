@@ -869,6 +869,11 @@ impl Visualizer {
         );
     }
 
+    /// Transparent background: exported PNGs get alpha 0 where there is no geometry.
+    pub fn background_transparent(&self) {
+        send(&self.jobs, Box::new(|app| app.set_background_transparent()));
+    }
+
     /// Vertical gradient background; `top`/`bottom` are `[r, g, b]` in 0–1.
     pub fn background_gradient(&self, top: &[f32], bottom: &[f32]) -> Result<(), JsError> {
         if top.len() < 3 || bottom.len() < 3 {

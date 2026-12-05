@@ -338,6 +338,11 @@ impl App {
                 (true, Some(id)) => id,
                 _ => self.renderer.texture_id(),
             };
+            if self.camera.background.is_transparent() {
+                paint_checkerboard(ui.painter(), rect);
+            }
+            // The scene target holds premultiplied color, as egui expects, so it composites
+            // correctly over the checkerboard.
             egui::Image::new(egui::load::SizedTexture::new(texture_id, rect.size()))
                 .paint_at(ui, rect);
 
@@ -1032,5 +1037,21 @@ impl App {
             self.camera.background = crate::camera::Background::for_theme(dark);
         }
         self.themed_bg = Some(theme);
+    }
+}
+
+/// The backdrop for a transparent background: a grey checkerboard (the usual image-editor
+/// cue for "no pixels here"), painted under the scene texture. Mid greys read on both themes.
+fn paint_checkerboard(painter: &egui::Painter, rect: egui::Rect) {
+    const CELL: f32 = 12.0;
+    let painter = painter.with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, egui::Color32::from_gray(150));
+    let dark = egui::Color32::from_gray(110);
+    let (cols, rows) = ((rect.width() / CELL).ceil() as i32, (rect.height() / CELL).ceil() as i32);
+    for j in 0..rows {
+        for i in (j & 1..cols).step_by(2) {
+            let min = rect.min + egui::vec2(i as f32 * CELL, j as f32 * CELL);
+            painter.rect_filled(egui::Rect::from_min_size(min, egui::Vec2::splat(CELL)), 0.0, dark);
+        }
     }
 }

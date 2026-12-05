@@ -1048,3 +1048,14 @@ Smooth ball-and-stick bonds now use direct ray intersections in raster and
 ray-traced views. Centered strands use quadratic intersections, and offset
 strands use cubic intersections through the flare into each atom. The shaft of
 each strand stays parallel to the bond axis.
+
+Transparent background. `BgKind::Transparent` joins Solid and Gradient (settings
+dialog, `set_background_transparent`, Python/JS `background_transparent()`,
+`MOLAR_VIS_DEBUG_BG=transparent`). Empty pixels get alpha 0 in raster and ray-traced
+PNG exports, movie PNG sequences and Python `render`. The viewport draws a
+checkerboard under the scene. Depth-cue fog fades alpha instead of tinting, so the
+image composites on any page color. The SSAO pass applies this fade to opaque geometry
+after the depth test. An earlier fade in each fragment let far atoms show through near
+ones, depending on draw order; `transparent_background_fog_ignores_draw_order` covers it. Transparent reps and antialiased edges keep
+partial alpha, because the readback un-premultiplies. MP4 has no alpha and shows the
+scene over black. Existing sessions load unchanged (a new enum variant only).

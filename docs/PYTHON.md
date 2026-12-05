@@ -167,6 +167,7 @@ vis.rotation_center(1.0, 2.0, 3.0)  # orbit pivot in nm
 vis.projection("orthographic")   # or "perspective"
 vis.background(0.0, 0.0, 0.05)   # solid RGB (0–1)
 vis.background_gradient((0.1, 0.12, 0.3), (0.0, 0.0, 0.0))   # top, bottom
+vis.background_transparent()     # PNG renders get alpha 0 where empty; fog fades alpha
 
 vis.axes(True, corner="top_left")            # orientation gizmo; corner optional
 vis.depth_cue(mode="exp2", strength=0.6, start=0.3)   # or mode="none" to disable
