@@ -1,12 +1,11 @@
 # molar_vis — molecular visualization and editing in Rust
 
-[![Rust](https://img.shields.io/badge/rust-1.85+-blue.svg)](https://www.rust-lang.org/)
+[![Rust](https://img.shields.io/badge/rust-stable-blue.svg)](https://www.rust-lang.org/)
 [![License](https://img.shields.io/badge/license-Artistic--2.0-blue.svg)](#license)
 [![Built on MolAR](https://img.shields.io/badge/built%20on-MolAR-orange.svg)](https://github.com/yesint/molar)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20macOS%20%7C%20WASM-green.svg)](#building)
 
-molar_vis is a molecular visualization and editing program written in Rust. It is
-very fast and handles small molecules and large biomolecular systems equally well.
+molar_vis is a molecular visualization and editing program written in Rust.
 It combines workflows for MD trajectory analysis, computational chemistry and drug
 discovery: inspecting simulation trajectories, editing molecular structures,
 comparing docking poses and preparing molecular images.
@@ -44,14 +43,16 @@ or reordered independently.
 |---|---|
 | Lines | An overview of bonds in a large structure |
 | Licorice | Bonds and local geometry, including binding sites |
-| Ball and Stick | Small molecules, atom identities and bond connectivity |
+| Balls+Sticks | Small molecules, atom identities and bond connectivity |
 | VDW | Atomic packing and space-filling views |
 | Cartoon | Protein folds and secondary structure |
 | Surface | Molecular shape, cavities and solvent-excluded surfaces |
+| Interactions | Non-covalent contacts between two selections |
 
-Cartoons support all-atom and coarse-grained proteins. Secondary structure can be
-assigned with DSSP or the PyMOL-derived `dss` algorithm. Enable **Ribbon cutouts**
-in the Cartoon settings to add rounded rectangular windows between adjacent
+Cartoons support all-atom and coarse-grained proteins. For all-atom structures,
+choose DSSP, DSSP (gmx) or the PyMOL-derived `dss` algorithm. For Martini
+proteins, the viewer assigns secondary structure from the backbone bead geometry.
+Enable **Ribbon cutouts** in the Cartoon settings to add rounded rectangular windows between adjacent
 backbone atoms in helices and sheets. The windows follow the ribbon orientation;
 cutouts within β-strand arrowheads have a triangular head joined to a short
 rectangular stem, with rounded corners. Coils, transitions and arrow tips remain
@@ -60,6 +61,9 @@ with a very thin recessed surface, smoothly bevelled into the ribbon on both
 sides. Both options are off by default. Molecular surfaces have adjustable probe
 radius, resolution and smoothing, so you can choose the level of
 detail appropriate for the system.
+
+In **Balls+Sticks**, **Fluid bonds** controls how smoothly bonds join the atom
+spheres, and **Bond color blend** controls the transition between atom colors.
 
 Atom and bond rendering is GPU accelerated and supports systems with hundreds of
 thousands of atoms. The scene is redrawn when something changes, rather than
@@ -77,6 +81,11 @@ the representation. This is useful for inspecting a side chain or a surface
 pocket while keeping the surrounding structure visible. Zoom to a selection,
 choose an atom as the center of rotation, or search for a view that exposes a
 selected region with less obstruction.
+
+Choose **Label…** from a representation’s menu to label an atom, a residue or
+any other selection. The label faces the viewer as the molecule rotates.
+Automatic placement keeps the text clear of the visible selection and other
+labels. You can also set a fixed screen offset, font size and color.
 
 ### MD trajectories and periodic systems
 
@@ -96,9 +105,11 @@ load there.
 
 ### Structure editing and computational chemistry
 
-The basic structure editor lets you add or delete atoms and bonds, change bond
-orders, toggle hydrogens and rotate dihedral angles. Geometry cleanup helps tidy
-structures after editing. Changes can be undone and redone.
+The structure editor lets you add or delete atoms and bonds, change bond orders,
+add or remove hydrogens and rotate dihedral angles. For small, single-frame
+molecules, **Clean up** optimizes the visible atoms with GAFF2 and Espaloma
+charges. You can undo individual edits in Draw mode or undo the whole edit
+after you finish.
 
 Color atoms by formal or partial charge to inspect charge distributions. The
 desktop viewer can assign partial charges with Espaloma to molecules with suitable
@@ -122,8 +133,10 @@ conformation.
 
 Inspect hydrogen bonds, hydrophobic contacts, salt bridges, π-stacking, π-cation
 contacts and halogen bonds between selected parts of a structure or between
-separate molecules. Contacts appear as colored dashed lines, and detection cutoffs
-can be adjusted for each interaction type.
+separate molecules. Contacts appear as colored dashed lines or glowing paths
+with optional animation. You can adjust the detection cutoffs for each type.
+For example, `protein and interacts with m1.r0` selects protein atoms in
+contact with representation 0 of molecule 1.
 
 ### Colors, materials and images
 
@@ -145,14 +158,20 @@ A chain keeps its color when a representation selects only part of the system.
 
 Materials range from opaque and transparent to glass, metal, flat outlines and
 Molecular Nodes-style shading. Live previews help choose a material. Lighting,
-ambient occlusion, shadows, depth cueing and solid or gradient backgrounds can be
-adjusted independently, with perspective and orthographic camera options.
+ambient occlusion, shadows, depth cueing and solid, gradient or transparent
+backgrounds can be adjusted independently, with perspective and orthographic camera options.
 
-Press **R** in the viewport to ray-trace the current view, or use
-**Render → Image…** to save a high-resolution image. Ray tracing refines the image
-progressively and supports soft shadows, ambient occlusion and optional global
-illumination. It requires a compute-capable GPU backend: native or WebGPU.
-WebGL2 uses a capture of the interactive view for image export.
+Press **R** in the viewport to ray-trace the current view on a compute-capable
+desktop or WebGPU backend. Ray tracing refines the image progressively and
+supports soft shadows, ambient occlusion and optional global illumination.
+**Render → Image…** saves a PNG at 1×, 2× or 4× the viewport resolution. Desktop
+image export uses ray tracing when available. Browser image export uses the
+rasterizer. Both preserve representation labels and background transparency.
+
+On the desktop, **Render → Movie…** records a trajectory or a camera rotation
+with the rasterizer or ray tracer. Labels follow their selections in each
+frame. **Background render** lets you continue editing while the movie renders
+from a snapshot of the scene. MP4 export requires FFmpeg.
 
 ### Custom 3D meshes
 
@@ -178,6 +197,8 @@ file, and browser preferences are stored locally in the browser.
 On the desktop, save a session to restore molecules, representations, camera,
 view settings, color preferences and custom meshes. Meshes are embedded in the
 session, while source structure and trajectory files must remain available.
+When you edit a standalone structure loaded from a file, saving the session
+also writes an edited copy beside it if the molecule has no loaded trajectory.
 You can also export a molecule or a selected part of it at the displayed frame.
 The standalone browser viewer supports image and PLY downloads. The desktop viewer
 also saves molecular structures and session files.
@@ -230,13 +251,14 @@ See the [build and development reference](https://github.com/yesint/molar_vis/bl
 ### WebAssembly — run it in the browser
 
 The [online viewer](https://yesint.github.io/molar_vis/) opens with a sample
-structure. Use **Open** to load your own files. It uses WebGPU where available,
+structure. Use **Molecule → Load…** to load your own files. It uses WebGPU where available,
 with a WebGL2 fallback, and runs locally in the browser without uploading molecular
 files to a server.
 
 To build and serve the browser application locally with [Trunk](https://trunkrs.dev):
 
 ```sh
+rustup target add wasm32-unknown-unknown
 cargo install --locked trunk
 cd crates/molar_vis_web
 trunk serve
@@ -267,16 +289,19 @@ system("name CA").translate([1.0, 0.0, 0.0])
 ```
 
 This example is intended for an interactive Python or Jupyter session. In a plain
-script, keep the process alive while using the viewer. The Python viewer currently
-supports Linux and Windows; macOS support is pending.
+script, keep the process alive while using the viewer. For batch rendering,
+start the viewer with `mv.spawn_headless()` to export images and movies without
+a window or display server. The interactive Python viewer supports Linux and Windows.
 
 See the [Python guide](https://github.com/yesint/molar_vis/blob/main/docs/PYTHON.md) for installation, examples and the API
 reference, including meshes, colors and camera controls. The
-[JavaScript API](https://github.com/yesint/molar_vis/blob/main/crates/molar_vis_js/README.md) exposes browser viewer controls;
-it does not expose MolAR's full analysis API or live coordinate editing.
+[JavaScript API](https://github.com/yesint/molar_vis/blob/main/crates/molar_vis_js/README.md)
+can also load a molecule for editing in the browser viewer and export the edited
+structure as mmCIF. Python provides the full MolAR analysis API and live coordinate editing.
 
-Camera controls support animated transitions. Native movie export streams frames to an
-external FFmpeg process. See [animation and video export](docs/ANIMATION.md).
+Python scripts can set geometry parameters with `rep.set_params()`, combine camera
+motions with trajectory playback, and export a movie as MP4 or numbered PNGs.
+See the [animation guide](docs/ANIMATION.md) and the [labeled 2LAO movie example](examples/labelled_residue_movie.py).
 
 ## Selections
 
@@ -303,7 +328,7 @@ representation R; `[F]` after a representation selects loaded frame F. All indic
 start at zero. Without an explicit frame, references use displayed coordinates.
 A bare reference uses its complete atom domain; `:(selection)` filters that source.
 The trailing colon remains accepted. Results belong to the molecule whose selection
-you edit. See [source-reference rules](docs/MOLAR.md#scene-selection-variables).
+you edit. See [source-reference rules](docs/MOLAR.md#foreign-selections).
 
 Distances are in nanometers. See the
 [selection language reference](https://yesint.github.io/molar_vis/selection-language.html)
