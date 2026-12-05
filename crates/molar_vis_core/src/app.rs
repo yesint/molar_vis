@@ -65,6 +65,7 @@ mod overlay;
 mod panels;
 mod pickers;
 mod rep_panel;
+mod labels;
 mod session_io;
 mod settings_dialog;
 #[cfg(not(target_arch = "wasm32"))]
@@ -142,6 +143,8 @@ pub struct App {
     /// Camera at the last 3D render; `None` forces a render.
     last_render_camera: Option<Camera>,
     last_size: [u32; 2],
+    label_editor: Option<labels::LabelEditor>,
+    viewport_labels: labels::ViewportLabels,
     /// Set when visibility/structure changed in a way the camera/geometry flags
     /// don't capture (forces one re-render).
     view_dirty: bool,
@@ -364,6 +367,7 @@ enum RtJob {
         out: [u32; 2],
         path: std::path::PathBuf,
         reading: Option<crate::render::CaptureReadback>,
+        label_scale: f32,
     },
 }
 
@@ -1054,7 +1058,7 @@ impl App {
                 [w, h],
                 self.settings.behavior.dashed_pbc_bonds,
             );
-            match self.renderer.capture_begin_raytrace(&rs, w, h, &self.camera, samples) {
+            match self.renderer.capture_traced_image(&rs, [w, h], &self.camera, samples, &self.scene) {
                 Some(cap) => {
                     if let Err(error) = rs.device.poll(wgpu::PollType::wait_indefinitely()) {
                         log::error!("GPU polling failed: {}", crate::errors::error_chain(&error));
@@ -1522,6 +1526,7 @@ impl eframe::App for App {
         self.draw_load_dialog(&ctx);
         self.draw_delete_frames_dialog(&ctx);
         self.draw_rename_dialog(&ctx);
+        self.draw_label_editor(&ctx);
         self.draw_image_dialog(&ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.draw_movie_dialog(&ctx);

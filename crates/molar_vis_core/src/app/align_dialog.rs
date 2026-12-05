@@ -7,7 +7,7 @@
 //! reason the settings window is a `Window` — see `draw_settings_dialog`).
 
 use super::*;
-use super::rep_panel::spin_u32;
+use super::widgets::spin_value;
 use super::widgets::{bold_name, dropdown_height, max_label_width};
 use crate::analysis;
 
@@ -628,7 +628,7 @@ fn side_row(
             let max = n_frames.saturating_sub(1) as u32;
             side.frame = side.frame.min(max);
             let mut f = side.frame;
-            if spin_u32(ui, &mut f, 0..=max) {
+            if spin_value(ui, &mut f, 0..=max) {
                 side.frame = f;
                 changed = true;
             }

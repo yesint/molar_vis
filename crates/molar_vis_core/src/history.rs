@@ -33,6 +33,8 @@ use crate::scene::{
 /// carry `#[serde(default)]` so older saved sessions still load.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<crate::labels::Label>,
     /// Runtime identity survives undo/redo but is refreshed when a session is loaded.
     #[serde(skip, default = "reserve_rep_id")]
     pub id: RepId,
@@ -75,6 +77,7 @@ impl RepState {
     pub fn capture(r: &Representation) -> Self {
         Self {
             id: r.id,
+            label: r.label.clone(),
             kind: r.kind,
             params: r.params,
             color: r.color,
@@ -108,6 +111,7 @@ impl RepState {
         );
         rep.charge_kind = self.charge_kind;
         rep.id = self.id;
+        rep.label = self.label.clone();
         rep.partner = self.partner.clone();
         rep
     }
@@ -435,6 +439,7 @@ fn update_rep(cur: &mut Representation, s: &RepState) {
     }
     cur.set_material(s.material);
     // Cheap, no-geometry changes (periodic display is render-only too).
+    cur.label.clone_from(&s.label);
     cur.visible = s.visible;
     cur.dynamic = s.dynamic;
     cur.ss_per_frame = s.ss_per_frame;
@@ -517,6 +522,9 @@ fn describe_change(old: &EditState, new: &EditState) -> String {
             }
             if o.charge_kind != n.charge_kind {
                 return "change charge type".into();
+            }
+            if o.label != n.label {
+                return "edit label".into();
             }
             if o.partner != n.partner {
                 return "change interaction partner".into();
@@ -901,6 +909,27 @@ mod tests {
         let restored: RepState = serde_json::from_str(&json).unwrap();
         assert_ne!(restored.id, rep.id);
         assert_eq!(restored.to_representation().id, restored.id);
+    }
+
+    #[test]
+    fn label_survives_session_round_trip_duplication_and_undo() {
+        use crate::labels::{Label, LabelPosition};
+        let mut scene = load_scene();
+        let mut history = History::new(EditState::capture(&scene));
+        let label = Some(Label { text: "Lys 42".into(), font_size: 21.0, color: [60, 170, 230],
+            position: LabelPosition::Manual { offset: [-12.0, 8.0] } });
+        let rep = &mut scene.molecules[0].reps[0];
+        let legacy = serde_json::to_string(&RepState::capture(rep)).unwrap();
+        assert!(serde_json::from_str::<RepState>(&legacy).unwrap().label.is_none());
+        rep.label = label.clone();
+        let json = serde_json::to_string(&RepState::capture(rep)).unwrap();
+        assert_eq!(serde_json::from_str::<RepState>(&json).unwrap().to_representation().label, label);
+        assert_eq!(rep.duplicate().label, label);
+        history.maybe_record(EditState::capture(&scene));
+        history.undo(&mut scene);
+        assert!(scene.molecules[0].reps[0].label.is_none());
+        history.redo(&mut scene);
+        assert_eq!(scene.molecules[0].reps[0].label, label);
     }
 
     #[test]

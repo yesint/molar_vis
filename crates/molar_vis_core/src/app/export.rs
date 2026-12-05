@@ -116,7 +116,7 @@ impl App {
         let aspect = out_w as f32 / out_h as f32;
         let view = self.camera.view();
         let proj = self.camera.proj(aspect);
-        let cap = self.renderer.capture_begin(
+        let mut cap = self.renderer.capture_begin(
             &rs,
             out_w,
             out_h,
@@ -130,6 +130,8 @@ impl App {
             self.camera.eye_depth_range(),
             &self.scene,
         );
+
+        cap.set_label_scale(self.loading_context.pixels_per_point() * scale as f32);
 
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -151,10 +153,11 @@ impl App {
     /// UI responsive (a "Saving…" overlay shows meanwhile, drawn by the viewport).
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn service_rt_save(&mut self, frame: &mut eframe::Frame) {
-        let Some(RtJob::Save { out, reading, .. }) = self.rt.job.as_ref() else {
+        let Some(RtJob::Save { out, reading, label_scale, .. }) = self.rt.job.as_ref() else {
             return;
         };
         let out = *out;
+        let label_scale = *label_scale;
         let reading_active = reading.is_some();
         let Some(rs) = frame.wgpu_render_state() else { return };
         let rs = rs.clone();
@@ -163,7 +166,8 @@ impl App {
             // Phase 1: pump the trace; when converged, kick off the GPU→CPU readback.
             if self.renderer.save_step(&rs, SAVE_STEP_SUBMITS) {
                 match self.renderer.save_finish(&rs, out[0], out[1]) {
-                    Some(rb) => {
+                    Some(mut rb) => {
+                        rb.set_label_scale(label_scale);
                         if let Some(RtJob::Save { reading, .. }) = self.rt.job.as_mut() {
                             *reading = Some(rb);
                         }

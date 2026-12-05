@@ -14,6 +14,7 @@ pub(super) struct MovieJob {
     total: u64,
     readback: Option<CaptureReadback>,
     tracing: bool,
+    label_scale: f32,
     pending: Option<Vec<u8>>,
     preview: Option<egui::TextureHandle>,
     original: Camera,
@@ -83,6 +84,7 @@ impl App {
             return self.render_background_movie(movie, path, options, prepared);
         }
         let sink = FrameSink::start(path, options.clone())?;
+        self.renderer.cache_movie_labels(true);
         self.cancel_animation();
         self.unobstructed_job = None;
         self.rt.still = false;
@@ -106,6 +108,7 @@ impl App {
             total,
             readback: None,
             tracing: false,
+            label_scale: self.loading_context.pixels_per_point(),
             pending: None,
             preview: None,
             original: self.camera,
@@ -115,6 +118,7 @@ impl App {
     }
 
     fn finish_movie(&mut self, job: MovieJob, result: Result<(), String>) {
+        self.renderer.cache_movie_labels(false);
         self.renderer.rt_trace_cancel();
         self.camera = job.original;
         job.movie.restore_groups(&mut self.scene);
@@ -219,7 +223,8 @@ impl App {
             .poll(wgpu::PollType::Poll)
             .map_err(|e| format!("GPU polling failed: {e}", e = crate::errors::error_chain(&e)))?;
         if job.readback.as_ref().is_some_and(|rb| rb.is_ready()) {
-            let readback = job.readback.take().unwrap();
+            let mut readback = job.readback.take().unwrap();
+            readback.set_label_scale(job.label_scale);
             if let Some(error) = readback.error() {
                 return Err(error);
             }
@@ -277,7 +282,7 @@ impl App {
             );
             if !self
                 .renderer
-                .save_begin(&rs, &self.camera, w, h, job.options.samples)
+                .save_begin(&rs, &self.camera, w, h, job.options.samples, &self.scene)
             {
                 return Err("ray tracing unavailable or scene is empty".into());
             }

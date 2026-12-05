@@ -172,6 +172,10 @@ pub(super) fn memory_estimate(
     settings: &Settings,
 ) -> u64 {
     let mut bytes = 64u64 * 1024 * 1024; // worker, pipeline metadata and allocator allowance
+    let scale = u64::from(settings.rendering.ssaa.clamp(1, 4));
+    let mask_width = u64::from(options.width) * scale;
+    let mask_stride = (mask_width.div_ceil(32) * 4).next_multiple_of(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT));
+    let mask_bytes = mask_stride * u64::from(options.height) * scale;
     for mol in &scene.molecules {
         let atoms = mol.n_atoms as u64;
         // Topology/strings, base coordinates, bonds, per-frame State headers.
@@ -187,6 +191,11 @@ pub(super) fn memory_estimate(
             bytes = bytes.saturating_add(atoms.saturating_mul(12).saturating_mul(count));
         }
         for rep in &mol.reps {
+            if mol.visible && rep.visible && rep.label.as_ref().is_some_and(|label|
+                matches!(label.position, crate::labels::LabelPosition::Automatic { .. })
+            ) {
+                bytes = bytes.saturating_add(mask_bytes);
+            }
             let geometry = rep
                 .cached_geometry(settings.behavior.dashed_pbc_bonds)
                 .map(|g| {
@@ -256,6 +265,7 @@ impl App {
             .clone()
             .ok_or("wgpu render state unavailable")?;
         let settings = self.settings.clone();
+        let label_scale = self.loading_context.pixels_per_point();
         let camera = self.camera;
         let handle = AnimationHandle::new(options.frame_count(movie.duration())?);
         let worker_handle = handle.clone();
@@ -271,6 +281,7 @@ impl App {
                         snapshot,
                         rs,
                         settings,
+                        label_scale,
                         camera,
                         prepared,
                         path,
@@ -370,6 +381,7 @@ fn run_worker(
     snapshot: SceneSnapshot,
     mut rs: eframe::egui_wgpu::RenderState,
     settings: Settings,
+    label_scale: f32,
     mut camera: Camera,
     movie: PreparedMovie,
     path: PathBuf,
@@ -393,6 +405,7 @@ fn run_worker(
         return Err("background render cancelled".into());
     }
     let mut sink = FrameSink::start(path, options.clone())?;
+    renderer.cache_movie_labels(true);
     let total = options.frame_count(movie.duration())?;
     let cancelled = || {
         if handle.cancelled() {
@@ -411,7 +424,7 @@ fn run_worker(
         }
         camera.depth_bounds = scene.visible_depth_bounds();
         let (w, h) = (options.width, options.height);
-        let capture = if options.raytrace {
+        let mut capture = if options.raytrace {
             renderer.prepare_raytrace(
                 &rs,
                 &scene,
@@ -419,7 +432,7 @@ fn run_worker(
                 [w, h],
                 settings.behavior.dashed_pbc_bonds,
             );
-            if !renderer.save_begin(&rs, &camera, w, h, options.samples) {
+            if !renderer.save_begin(&rs, &camera, w, h, options.samples, &scene) {
                 return Err("ray tracing unavailable or scene is empty".into());
             }
             loop {
@@ -452,6 +465,7 @@ fn run_worker(
                 &scene,
             )
         };
+        capture.set_label_scale(label_scale);
         while !capture.is_ready() {
             cancelled()?;
             rs.device
@@ -705,6 +719,11 @@ mod gpu_tests {
             }
             app.camera.depth_bounds = app.scene.visible_depth_bounds();
             let camera = app.camera;
+            let color = [17, 253, 131];
+            app.scene.molecules[0].reps[0].label = Some(crate::labels::Label {
+                text: "W".into(), font_size: 16.0, color,
+                position: crate::labels::LabelPosition::Manual { offset: [0.0, 0.0] },
+            });
             let reference = directory.join(format!("{name}-foreground"));
             let _ = std::fs::remove_dir_all(&reference);
             let foreground = app
@@ -767,6 +786,7 @@ mod gpu_tests {
                 let rendered = image::open(path.join(format!("frame_{i:06}.png")))
                     .unwrap()
                     .to_rgba8();
+                assert!(rendered.pixels().any(|pixel| pixel.0[..3] == color), "missing label in {name} frame {i}");
                 let differing = rendered
                     .pixels()
                     .zip(reference.pixels())

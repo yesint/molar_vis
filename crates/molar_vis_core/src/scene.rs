@@ -216,6 +216,7 @@ impl MeshCache {
 
 /// One representation of a molecule: a selection rendered in a given style.
 pub struct Representation {
+    pub label: Option<crate::labels::Label>,
     pub id: RepId,
     pub(crate) color_preferences: std::sync::Arc<crate::color::ColorPreferences>,
     pub kind: RepKind,
@@ -476,6 +477,7 @@ impl Representation {
         r.charge_kind = self.charge_kind;
         r.color_preferences = self.color_preferences.clone();
         r.partner = self.partner.clone();
+        r.label = self.label.clone();
         r
     }
 
@@ -519,6 +521,7 @@ impl Representation {
     ) -> Self {
         Self {
             id: reserve_rep_id(),
+            label: None,
             kind,
             params,
             partner: None,
@@ -1075,6 +1078,11 @@ impl Molecule {
     pub fn discard_pending_selection(&mut self) {
         self.pending = None;
         self.glow_dirty = true;
+    }
+
+    pub(crate) fn lattice_vectors(&self) -> Option<[Vec3; 3]> {
+        let matrix = self.data.state().pbox.as_ref()?.get_matrix();
+        Some([0, 1, 2].map(|i| Vec3::new(matrix[(0, i)], matrix[(1, i)], matrix[(2, i)])))
     }
 
     /// Bounding box (nm) of selection `sel` at the currently displayed frame.

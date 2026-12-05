@@ -197,6 +197,7 @@ pub(super) enum RepAction {
     DiscardPending,
     /// Zoom the camera to fit rep `j`'s selection.
     ZoomTo(usize),
+    EditLabel(usize),
     /// Enter partner-pick mode for Interactions rep `j` (its [⊕ Choose…] button).
     StartPartnerPick(usize),
     /// Focus the camera on an Interactions rep's partner (its clickable label).
@@ -537,43 +538,13 @@ pub(super) fn draw_periodic_tab(ui: &mut egui::Ui, rep: &mut Representation) -> 
         .spacing(egui::vec2(6.0, 4.0))
         .show(ui, |ui| {
             for (axis, name) in [(0usize, "x"), (1, "y"), (2, "z")] {
-                changed |= spin_u32(ui, &mut p.neg[axis], 0..=8);
+                changed |= spin_value(ui, &mut p.neg[axis], 0..=8);
                 ui.label(format!("−{name}"));
-                changed |= spin_u32(ui, &mut p.pos[axis], 0..=8);
+                changed |= spin_value(ui, &mut p.pos[axis], 0..=8);
                 ui.label(format!("+{name}"));
                 ui.end_row();
             }
         });
-    changed
-}
-
-/// A compact `u32` spinbox: a `DragValue` flanked by `−`/`+` step buttons that
-/// decrement/increment by one (clamped to `range`). The value can still be dragged
-/// or typed directly in the middle field. Returns true if it changed this frame.
-pub(super) fn spin_u32(ui: &mut egui::Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>) -> bool {
-    let (min, max) = (*range.start(), *range.end());
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let step = egui::vec2(20.0, 0.0);
-        if ui
-            .add_enabled(*value > min, egui::Button::new("−").min_size(step))
-            .clicked()
-        {
-            *value -= 1;
-            changed = true;
-        }
-        changed |= ui
-            .add(egui::DragValue::new(value).range(range.clone()))
-            .changed();
-        if ui
-            .add_enabled(*value < max, egui::Button::new("+").min_size(step))
-            .clicked()
-        {
-            *value += 1;
-            changed = true;
-        }
-    });
     changed
 }
 
@@ -1026,6 +997,10 @@ impl App {
                                     // (edit · rearrange · duplicate · save · delete) live here so
                                     // the row stays uncluttered; zoom stays inline.
                                     ui.menu_button(icon::LIST, |ui| {
+                                        if ui.button(format!("{}  Label…", icon::TEXT_T)).clicked() {
+                                            action = Some(RepAction::EditLabel(j));
+                                            ui.close();
+                                        }
                                         if ui
                                             .add_enabled(
                                                 end - start > 1,
@@ -1368,6 +1343,7 @@ impl App {
         // is what lets the `&mut Molecule` arms and the `&mut self` arms share one match.
         if let Some(action) = action {
             match action {
+                RepAction::EditLabel(j) => self.open_label_editor(mi, j),
                 RepAction::Rearrange(j) => {
                     ui.ctx().data_mut(|data| {
                         data.insert_temp(rearrange_id, self.scene.molecules[mi].reps[j].id);

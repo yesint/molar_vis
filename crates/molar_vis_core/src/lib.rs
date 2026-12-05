@@ -30,6 +30,7 @@ mod hydrogens;
 mod interactions;
 mod hbond;
 mod interaction_source;
+mod labels;
 mod launch;
 mod material;
 mod mesh;

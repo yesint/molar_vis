@@ -21,7 +21,8 @@ materials/OIT, surface, trajectories, browser app, picking/lasso, …) are track
 - ~~More materials and a material editor~~ — **shipped** (Outline and Mat. Nodes presets; Settings → Materials)
 - ~~Custom PLY meshes~~ — **shipped** (molecule-owned Points, Wireframe, Surface; see README)
 - ~~Editable color palettes~~ — **shipped** (Settings → Colors; see README)
-- On-screen labels and measurement
+- ~~On-screen representation labels~~
+- Measurement tools and labels for individual interactions and measurements
 - Drawing geometric primitives
 - ~~High-quality rendering with raytracing~~ — **shipped** (GPU ray tracing with AO, shadows, and optional GI)
 - Movies

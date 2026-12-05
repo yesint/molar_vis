@@ -145,6 +145,8 @@ pub(super) fn style_picker(ui: &mut egui::Ui, rep: &mut Representation, defaults
             if style_option(ui, kind, kind == rep.kind) {
                 if kind == RepKind::Interactions && rep.kind != RepKind::Interactions {
                     cloned_old = Some(rep.duplicate());
+                    // The label stays with the copy that still draws the original selection.
+                    rep.label = None;
                 }
                 rep.kind = kind;
                 rep.params = defaults.style_params(kind);

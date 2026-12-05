@@ -161,8 +161,9 @@ large scenes. Python-backed data is copied under the GIL; the worker uses owned
 data and needs no Python access.
 
 Raster captures use the current supersampling setting, subject to device texture
-limits. Ray tracing uses a fresh accumulation for each frame. PNG and movie
-captures contain the scene without app panels.
+limits. Ray tracing uses a fresh accumulation for each frame. Both renderers include
+representation labels in PNG images and movie frames. Each frame places automatic
+labels using the visible selection at the output resolution.
 
 ## Native GUI
 

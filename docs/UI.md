@@ -243,7 +243,7 @@ via `dnd_hover_payload`/`dnd_release_payload`):
   against the compact action group) · right-justified compact actions
   (`Layout::right_to_left` + `compact_actions`): **zoom-to-selection** (`MAGNIFYING_GLASS_PLUS`
   → `Camera::focus_bbox` on the rep's `sel` bbox) · eye · a **per-rep menu** (`LIST` hamburger)
-  holding the less-frequent actions: **Duplicate** (`COPY`), **Save selection…**
+  holding the less-frequent actions: **Label…**, **Duplicate** (`COPY`), **Save selection…**
   (`FLOPPY_DISK` → `save_rep_selection`, native), and **Delete** (`TRASH`). Editing
   is on the molecule menu; the group menu edits its currently shown member. The rep's
   **selection error** (if any) is shown in red on the next line, aligned under the field — and
@@ -253,6 +253,19 @@ via `dnd_hover_payload`/`dnd_release_payload`):
   recomputed on commit. While the field is focused, a faint **suggestion hint** for the keyword
   being typed (e.g. `chains: A B C R`, `resid: 2..120`) appears under it (`active_hint`, from the
   cached `SelHints`), **truncated with `…`** (`Label::truncate`) so a long value list stays on one line.
+- **Label…** opens a movable editor for the representation’s on-screen label. The text field
+  grows to three visible lines, including wrapped lines, then scrolls vertically. Press
+  **Shift+Enter** to insert a line break and **Enter** to finish editing the text. Use **−** and
+  **+** to change the font size by one point, or enter a size directly. The font color dropdown
+  shows the indexed palette and a custom color picker. Edits appear immediately. Clearing the
+  text with the adjacent **×** or the keyboard deletes the label. The title-bar **×** closes
+  the editor. **Automatic** keeps the specified gap from visible pixels of the representation
+  and avoids other labels. The text can fit inside a hole in the selection.
+  If no clear position fits in the viewport, the automatic label is hidden. **Manual** offsets
+  the center of the text from the center of the projected selection. Positive X moves the label
+  right and positive Y moves it down. Font size, gap and offsets use screen points and stay
+  constant as you zoom. Image and movie exports include these labels. The 2× and 4× image
+  sizes scale the text, gaps and offsets with the image.
 - **Row 2** (a **settings caret** — `CARET_RIGHT`/`CARET_DOWN`, where the drag handle is in
   row 1 — toggles `params_open`; then) **style** dropdown · **color** dropdown · **material**
   dropdown (`material_picker`: button = a small shaded-sphere icon faded by opacity; the popup is a

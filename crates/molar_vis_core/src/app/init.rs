@@ -536,6 +536,8 @@ impl App {
             last_settings_page: SettingsPage::default(),
             last_render_camera: None,
             last_size: [0, 0],
+            label_editor: None,
+            viewport_labels: Default::default(),
             view_dirty: true,
             status,
             #[cfg(not(target_arch = "wasm32"))]
@@ -896,7 +898,7 @@ impl App {
                         [w, h],
                         app.settings.behavior.dashed_pbc_bonds,
                     );
-                    match app.renderer.capture_begin_raytrace(rs, w, h, &app.camera, samples) {
+                    match app.renderer.capture_traced_image(rs, [w, h], &app.camera, samples, &app.scene) {
                         Some(cap) => {
                             if let Err(error) = rs.device.poll(wgpu::PollType::wait_indefinitely()) {
                                 log::error!("GPU polling failed: {}", crate::errors::error_chain(&error));

@@ -278,8 +278,11 @@ impl App {
                         RtKind::Save { scale, path } => {
                             let [vw, vh] = self.last_size;
                             let out = [vw.max(1) * scale.max(1), vh.max(1) * scale.max(1)];
-                            if self.renderer.save_begin(render_state, &self.camera, out[0], out[1], samples) {
-                                self.rt.job = Some(RtJob::Save { out, path, reading: None });
+                            if self.renderer.save_begin(render_state, &self.camera, out[0], out[1], samples, &self.scene) {
+                                self.rt.job = Some(RtJob::Save {
+                                    out, path, reading: None,
+                                    label_scale: ui.ctx().pixels_per_point() * scale as f32,
+                                });
                             }
                         }
                     }
@@ -292,7 +295,10 @@ impl App {
 
             // Whether to paint the ray-traced still (vs the rasterized target) this frame.
             let mut paint_rt = false;
-            if raster_dirty || force_raster {
+            let labels_dirty = self.renderer.label_masks.prepare(
+                &self.scene, scene_dirty || paths_animating,
+            );
+            if raster_dirty || force_raster || labels_dirty {
                 // Camera / scene / size changed (or animating, or warming a trace): realtime
                 // raster. `glow_pulse` is 0 while tracing, so no glow shows behind the trace.
                 let aspect = size_px[0] as f32 / size_px[1] as f32;
@@ -345,6 +351,11 @@ impl App {
             // correctly over the checkerboard.
             egui::Image::new(egui::load::SizedTexture::new(texture_id, rect.size()))
                 .paint_at(ui, rect);
+            let masks_pending = self.renderer.label_masks.pending();
+            if self.renderer.label_masks.collect(&render_state.device) {
+                ui.ctx().request_repaint();
+            }
+            self.paint_labels(ui, rect, scene_dirty || labels_dirty || masks_pending);
 
             // Draw mode: handle the active tool (atom/bond/erase) for this frame's
             // pointer events, draw the bond rubber-band, and drive the debounced

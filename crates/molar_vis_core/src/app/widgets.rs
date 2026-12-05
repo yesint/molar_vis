@@ -517,6 +517,36 @@ pub(super) fn tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, t
     changed
 }
 
+/// A compact spinbox: a `DragValue` flanked by `−`/`+` step buttons that
+/// decrement/increment by one (clamped to `range`). The value can still be dragged
+/// or typed directly in the middle field. Returns true if it changed this frame.
+pub(super) fn spin_value<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>) -> bool {
+    let (min, max) = (*range.start(), *range.end());
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        let step = egui::vec2(20.0, 0.0);
+        if ui
+            .add_enabled(*value > min, egui::Button::new("−").min_size(step))
+            .clicked()
+        {
+            *value = T::from_f64((value.to_f64() - 1.0).max(min.to_f64()));
+            changed = true;
+        }
+        changed |= ui
+            .add(egui::DragValue::new(value).range(range.clone()))
+            .changed();
+        if ui
+            .add_enabled(*value < max, egui::Button::new("+").min_size(step))
+            .clicked()
+        {
+            *value = T::from_f64((value.to_f64() + 1.0).min(max.to_f64()));
+            changed = true;
+        }
+    });
+    changed
+}
+
 /// A value slider with a numeric edit box beside it (the "[slider] [edit]"
 /// pattern), both bound to the same value; `enabled` greys both out.
 pub(super) fn slider_with_edit(
@@ -916,15 +946,19 @@ mod free_color_picker_tests {
 pub(super) fn color_submenu(ui: &mut egui::Ui, _id: &str, c: &mut [f32; 4], palette: &[[u8; 4]]) {
     let mut col: egui::Color32 =
         egui::Rgba::from_rgba_unmultiplied(c[0], c[1], c[2], 1.0).into();
-    let header = ui.add(egui::Button::new("").fill(col).min_size(egui::vec2(30.0, 16.0)));
+    if color_dropdown(ui, &mut col, palette) {
+        let lin = egui::Rgba::from(col);
+        *c = [lin.r(), lin.g(), lin.b(), 1.0];
+    }
+}
+
+/// Open the shared free color picker and indexed palette below the current swatch.
+pub(super) fn color_dropdown(ui: &mut egui::Ui, color: &mut egui::Color32, palette: &[[u8; 4]]) -> bool {
+    let header = ui.add(egui::Button::new("").fill(*color).min_size(egui::vec2(30.0, 16.0)));
     egui::Popup::menu(&header)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            if color_picker_contents(ui, &mut col, Some(palette)) {
-                let lin = egui::Rgba::from(col);
-                *c = [lin.r(), lin.g(), lin.b(), 1.0];
-            }
-        });
+        .show(|ui| color_picker_contents(ui, color, Some(palette)))
+        .is_some_and(|response| response.inner)
 }
 
 

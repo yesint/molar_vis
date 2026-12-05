@@ -18,6 +18,9 @@ pub(crate) mod bond_profile;
 mod camera_uniform;
 mod cylinder;
 mod envelope;
+mod label_masks;
+mod capture_labels;
+use capture_labels::{CaptureLabels, CaptureLabelPool};
 mod line;
 mod mesh;
 mod point;
@@ -118,15 +121,7 @@ fn prepare_periodic_cameras<const VISIBLE_ONLY: bool>(
             images.push(vec![Vec::new(); mol.reps.len()]);
             continue;
         }
-        let box_vecs = mol.data.state().pbox.as_ref().map(|pb| {
-            let m = pb.get_matrix();
-            // Columns of the box matrix are the lattice vectors a, b, c (nm).
-            [
-                Vec3::new(m[(0, 0)], m[(1, 0)], m[(2, 0)]),
-                Vec3::new(m[(0, 1)], m[(1, 1)], m[(2, 1)]),
-                Vec3::new(m[(0, 2)], m[(1, 2)], m[(2, 2)]),
-            ]
-        });
+        let box_vecs = mol.lattice_vectors();
         let mut mol_imgs = Vec::with_capacity(mol.reps.len());
         for rep in &mol.reps {
             if VISIBLE_ONLY && !rep.visible {
@@ -507,6 +502,7 @@ impl Targets {
 /// wasm callers poll [`is_ready`](Self::is_ready) each frame (the browser drives the map)
 /// before reading.
 pub struct CaptureReadback {
+    labels: Option<CaptureLabels>,
     buffer: wgpu::Buffer,
     /// Final output size (the image returned by `read`).
     out: [u32; 2],
@@ -527,7 +523,11 @@ impl CaptureReadback {
     /// Whether the map has completed (wasm polls this before `read`).
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn is_ready(&self) -> bool {
-        self.ready.load(std::sync::atomic::Ordering::Acquire)
+        self.ready.load(std::sync::atomic::Ordering::Acquire) && self.labels.as_ref().is_none_or(CaptureLabels::ready)
+    }
+
+    pub(crate) fn set_label_scale(&mut self, scale: f32) {
+        if let Some(labels) = &mut self.labels { labels.set_scale(scale); }
     }
 
     pub fn error(&self) -> Option<String> { self.error.lock().unwrap().clone() }
@@ -560,7 +560,9 @@ impl CaptureReadback {
         self.buffer.unmap();
         let full = image::RgbaImage::from_raw(self.render[0], self.render[1], rgba)
             .expect("readback buffer matches render size");
-        finish_capture(full, self.out, self.format.is_srgb())
+        let mut image = finish_capture(full, self.out, self.format.is_srgb());
+        if let Some(labels) = self.labels { labels.paint(&mut image); }
+        image
     }
 }
 
@@ -649,6 +651,29 @@ pub struct RepGpu {
 }
 
 impl RepGpu {
+    fn draw_primitives(&self, pass: &mut wgpu::RenderPass, points: &wgpu::RenderPipeline,
+        spheres: &wgpu::RenderPipeline, cylinders: &wgpu::RenderPipeline, lines: &wgpu::RenderPipeline) {
+        for (buffer, pipeline, vertices_per_instance) in [
+            (&self.points, points, 1), (&self.spheres, spheres, 1),
+            (&self.cylinders, cylinders, 1), (&self.lines, lines, 2),
+        ] {
+            if let Some(b) = buffer {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, b.buffer.slice(..));
+                pass.draw(0..4, 0..b.count / vertices_per_instance);
+            }
+        }
+    }
+
+    fn draw_mesh(&self, pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline) {
+        if let Some(m) = &self.mesh {
+            pass.set_pipeline(pipeline);
+            pass.set_vertex_buffer(0, m.vertices.slice(..));
+            pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..m.index_count, 0, 0..1);
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn test_mesh_buffers(&self) -> Option<(wgpu::Buffer, wgpu::Buffer)> {
         self.mesh.as_ref().map(|m| (m.vertices.clone(), m.indices.clone()))
@@ -856,6 +881,10 @@ impl ShadowKey {
 }
 
 pub struct SceneRenderer {
+    pub(crate) label_masks: label_masks::LabelMasks,
+    label_pipelines: Option<label_masks::Pipelines>,
+    capture_label_pool: Option<CaptureLabelPool>,
+    save_labels: Option<CaptureLabels>,
     color_format: wgpu::TextureFormat,
     targets: Targets,
     egui_texture: TextureId,
@@ -1319,6 +1348,10 @@ impl SceneRenderer {
             camera_buf,
             camera_bind_group,
             camera_capacity,
+            label_masks: Default::default(),
+            label_pipelines: None,
+            capture_label_pool: Default::default(),
+            save_labels: None,
             camera_entries: Vec::new(),
             camera_bytes: Vec::new(),
             #[cfg(test)]
@@ -1720,7 +1753,7 @@ impl SceneRenderer {
 
         self.render_core(
             rs, size_px, render_size, view, proj, perspective, cue, ao, shadow, background,
-            depth_range, glow_pulse, scene,
+            depth_range, glow_pulse, scene, self.label_masks.requested(),
         );
         self.egui_texture
     }
@@ -1746,6 +1779,7 @@ impl SceneRenderer {
         depth_range: [f32; 2],
         glow_pulse: f32,
         scene: &Scene,
+        capture_label_masks: bool,
     ) {
         let clear = background.clear_color();
 
@@ -2081,6 +2115,10 @@ impl SceneRenderer {
             self.draw_glow(&mut pass, scene);
         }
 
+        if capture_label_masks {
+            self.encode_label_masks(rs, &mut encoder, scene, &images);
+        }
+
         // Pass 5 — hover detail lens: the faded CPK ball-and-stick of atoms near the
         // cursor view-line, over a Cartoon/Surface rep. Drawn last with the opaque
         // (alpha-blending) pipelines over the composited image, with a **freshly
@@ -2146,6 +2184,40 @@ impl SceneRenderer {
         depth_range: [f32; 2],
         scene: &Scene,
     ) -> CaptureReadback {
+        let out = [out_w, out_h];
+        let mut labels = CaptureLabels::snapshot(self.capture_label_pool.as_ref(), scene, proj * view, out);
+        if let Some(l) = &mut labels { l.masks().prepare(scene, true); }
+        let target = self.capture_raster_target(rs, out_w, out_h, view, proj, perspective, cue, ao,
+            shadow, background, depth_range, scene, &mut labels);
+        let mut capture = self.begin_readback(rs, &target.color_tex, target.size, out);
+        capture.labels = labels;
+        capture
+    }
+
+    /// Reuse mask buffers and fonts for successive movie frames, then release them
+    /// when the export finishes. Single-image captures own their resources.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cache_movie_labels(&mut self, enabled: bool) {
+        self.capture_label_pool = enabled.then(CaptureLabelPool::default);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn capture_raster_target(
+        &mut self,
+        rs: &RenderState,
+        out_w: u32,
+        out_h: u32,
+        view: Mat4,
+        proj: Mat4,
+        perspective: bool,
+        cue: [f32; 4],
+        ao: [f32; 4],
+        shadow: [f32; 4],
+        background: crate::camera::Background,
+        depth_range: [f32; 2],
+        scene: &Scene,
+        labels: &mut Option<CaptureLabels>,
+    ) -> Targets {
         let max_dim = rs.device.limits().max_texture_dimension_2d;
         let render_size = [
             (out_w * self.ssaa).clamp(1, max_dim),
@@ -2153,10 +2225,7 @@ impl SceneRenderer {
         ];
 
         // Swap a temporary target (+ a matching SSAO bind group bound to its depth) in
-        // for the live `self.targets`, render into it (no glow pulse for a still), then
-        // swap the live targets back. The copy below is submitted *before* the swap-back,
-        // so the temp texture stays alive — wgpu retains resources used by submitted work
-        // until it completes — even though its Rust handle is dropped here.
+        // for the live targets, render without the selection pulse, then restore the viewport.
         let temp = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
             render_size, self.oit_enabled && has_transparent_geometry(scene),
             self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
@@ -2172,6 +2241,12 @@ impl SceneRenderer {
         let saved_targets = std::mem::replace(&mut self.targets, temp);
         let saved_ssao = std::mem::replace(&mut self.ssao_bind_group, temp_ssao);
 
+        // A still or movie frame can have a different size/camera from the live viewport,
+        // and on the web its maps may complete after the viewport changes again.
+        let mut masks = labels.as_mut().map(CaptureLabels::masks).filter(|m| m.requested());
+        if let Some(m) = masks.as_deref_mut() {
+            std::mem::swap(&mut self.label_masks, m);
+        }
         self.render_core(
             rs,
             [out_w, out_h],
@@ -2186,15 +2261,26 @@ impl SceneRenderer {
             depth_range,
             0.0,
             scene,
+            masks.is_some(),
         );
 
-        // The rendered color now lives in the temp target (`self.targets.color_tex`);
-        // kick off its readback, then restore the live targets (the temp stays alive
-        // until the submitted copy completes).
-        let cap = self.begin_readback(rs, &self.targets.color_tex, render_size, [out_w, out_h]);
-        self.targets = saved_targets;
+        if let Some(m) = masks {
+            std::mem::swap(&mut self.label_masks, m);
+        }
         self.ssao_bind_group = saved_ssao;
-        cap
+        std::mem::replace(&mut self.targets, saved_targets)
+    }
+
+    fn trace_label_snapshot(&mut self, rs: &RenderState, camera: &crate::camera::Camera, out: [u32; 2], scene: &Scene) -> Option<CaptureLabels> {
+        let view = camera.view();
+        let proj = camera.proj(out[0] as f32 / out[1] as f32);
+        let mut labels = CaptureLabels::snapshot(self.capture_label_pool.as_ref(), scene, proj * view, out);
+        if labels.as_mut().is_some_and(|l| l.masks().prepare(scene, true)) {
+            self.capture_raster_target(rs, out[0], out[1], view, proj, camera.is_perspective(),
+                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
+                camera.eye_depth_range(), scene, &mut labels);
+        }
+        labels
     }
 
     /// Read the live viewport so tests can include the selection pulse, which
@@ -2253,7 +2339,7 @@ impl SceneRenderer {
             if let Err(e) = res { *map_error.lock().unwrap() = Some(format!("GPU readback failed: {}", crate::errors::error_chain(&e))); }
             flag.store(true, std::sync::atomic::Ordering::Release);
         });
-        CaptureReadback { buffer, out, render, padded_bpr, format: color_tex.format(), ready, error }
+        CaptureReadback { labels: None, buffer, out, render, padded_bpr, format: color_tex.format(), ready, error }
     }
 
     /// Large native searches use compute; small selections and unsupported devices
@@ -2393,6 +2479,14 @@ impl SceneRenderer {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn capture_traced_image(&mut self, rs: &RenderState, out: [u32; 2],
+        camera: &crate::camera::Camera, samples: u32, scene: &Scene) -> Option<CaptureReadback> {
+        let mut capture = self.capture_begin_raytrace(rs, out[0], out[1], camera, samples)?;
+        capture.labels = self.trace_label_snapshot(rs, camera, out, scene);
+        Some(capture)
+    }
+
     /// Raytraced "Save image": trace the scene to `samples` paths/pixel at `out_w × out_h`,
     /// resolve into a throwaway color target, and kick off its readback. Returns `None`
     /// if the ray tracer is unavailable or no scene is uploaded (caller falls back to the
@@ -2506,6 +2600,7 @@ impl SceneRenderer {
     /// Abort an in-progress trace (the camera moved): stop issuing submits.
     pub fn rt_trace_cancel(&mut self) {
         self.save_target = None;
+        self.save_labels = None;
         if let Some(rt) = self.raytracer.as_mut() {
             rt.trace_cancel();
         }
@@ -2529,10 +2624,12 @@ impl SceneRenderer {
         out_w: u32,
         out_h: u32,
         samples: u32,
+        scene: &Scene,
     ) -> bool {
         if self.raytracer.as_ref().is_none_or(|rt| !rt.has_scene()) {
             return false;
         }
+        self.save_labels = self.trace_label_snapshot(rs, camera, [out_w, out_h], scene);
         let tex = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rt-save-target"),
             size: wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 },
@@ -2567,7 +2664,9 @@ impl SceneRenderer {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn save_finish(&mut self, rs: &RenderState, out_w: u32, out_h: u32) -> Option<CaptureReadback> {
         let (tex, _) = self.save_target.take()?;
-        Some(self.begin_readback(rs, &tex, [out_w, out_h], [out_w, out_h]))
+        let mut capture = self.begin_readback(rs, &tex, [out_w, out_h], [out_w, out_h]);
+        capture.labels = self.save_labels.take();
+        Some(capture)
     }
 
     fn bind_envelope(&self, pass: &mut wgpu::RenderPass, envelope: Option<&envelope::Gpu>) {
@@ -2732,35 +2831,11 @@ impl SceneRenderer {
                     pass.set_bind_group(0, &self.camera_bind_group, &[cam * stride]);
                     self.bind_envelope(pass, rep.gpu.envelope.as_ref());
                     if draw_base {
-                        if let Some(p) = rep.gpu.points.as_ref() {
-                            pass.set_pipeline(&self.point_pipeline[i]);
-                            pass.set_vertex_buffer(0, p.buffer.slice(..));
-                            pass.draw(0..4, 0..p.count);
-                        }
-                        if let Some(s) = &rep.gpu.spheres {
-                            pass.set_pipeline(&self.sphere_pipeline[i]);
-                            pass.set_vertex_buffer(0, s.buffer.slice(..));
-                            pass.draw(0..4, 0..s.count);
-                        }
-                        if let Some(c) = &rep.gpu.cylinders {
-                            pass.set_pipeline(&self.cylinder_pipeline[i]);
-                            pass.set_vertex_buffer(0, c.buffer.slice(..));
-                            pass.draw(0..4, 0..c.count);
-                        }
-                        if let Some(l) = rep.gpu.lines.as_ref() {
-                            // Instanced fat-line quads: one segment (2 verts) per instance.
-                            pass.set_pipeline(&self.line_pipeline[i]);
-                            pass.set_vertex_buffer(0, l.buffer.slice(..));
-                            pass.draw(0..4, 0..l.count / 2);
-                        }
+                        rep.gpu.draw_primitives(pass, &self.point_pipeline[i], &self.sphere_pipeline[i],
+                            &self.cylinder_pipeline[i], &self.line_pipeline[i]);
                     }
                     if draw_mesh {
-                        if let Some(m) = &rep.gpu.mesh {
-                            pass.set_pipeline(if path { &self.path_mesh_pipeline[i] } else { &self.mesh_pipeline[i] });
-                            pass.set_vertex_buffer(0, m.vertices.slice(..));
-                            pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                            pass.draw_indexed(0..m.index_count, 0, 0..1);
-                        }
+                        rep.gpu.draw_mesh(pass, if path { &self.path_mesh_pipeline[i] } else { &self.mesh_pipeline[i] });
                     }
                 }
             }

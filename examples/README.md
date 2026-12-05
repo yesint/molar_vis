@@ -68,3 +68,9 @@ Each file is one structure = protein + its ligand; the ligand is renamed to resn
   To instead turn the camera so the ligand is not obstructed, see `render_unobstructed.py`.
 - `spawn()` runs one viewer event loop per process, so render **one scene per process**. The
   no-argument "render both" path re-invokes this script as a subprocess per scene.
+
+## `labelled_residue_movie.py`
+
+Run `python examples/labelled_residue_movie.py` to render a 12-second rotation of
+2LAO. Each of the 238 protein residues has a label in its ResID color. The script
+saves the session, a PNG and an MP4 in `target/demos/2lao-residue-labels/`.
