@@ -246,11 +246,12 @@ pub(super) fn draw_rep_params(
     {
         rep.settings_tab = SettingsTab::Style;
     }
-    // Tab bar: [Style] [Traj] [Periodic?] [Color?] — the app's standard underline tabs.
+    // Tab bar: [Style] [Traj] [Periodic?] [Visuals] [Color?] — the app's standard underline tabs.
     let mut tabs = vec![(SettingsTab::Style, "Style"), (SettingsTab::Traj, "Traj")];
     if has_box {
         tabs.push((SettingsTab::Periodic, "Periodic"));
     }
+    tabs.push((SettingsTab::Visuals, "Visuals"));
     if has_color_tab {
         tabs.push((SettingsTab::Color, "Color"));
     }
@@ -265,6 +266,10 @@ pub(super) fn draw_rep_params(
             out.view_dirty |= draw_periodic_tab(ui, rep);
             return out;
         }
+        SettingsTab::Visuals => {
+            out.view_dirty |= draw_visuals_tab(ui, rep);
+            return out;
+        }
         SettingsTab::Color => {
             out.compute_charges = draw_color_tab(ui, rep, charge_status);
             return out;
@@ -273,7 +278,7 @@ pub(super) fn draw_rep_params(
     }
 
     // --- [Style] tab: per-style geometry parameters. ---
-    let mut changed = draw_style_dimensions(ui, &mut rep.params);
+    let mut changed = draw_style_options(ui, &mut rep.params);
 
     // Secondary-structure algorithm — used by the Cartoon shape and the
     // "Structure" color scheme; offer the two sensible choices.
@@ -298,8 +303,6 @@ pub(super) fn draw_rep_params(
         });
     }
 
-    changed |= draw_style_toggles(ui, &mut rep.params);
-
     // Restore this style's default parameters.
     ui.add_space(2.0);
     if ui
@@ -315,6 +318,49 @@ pub(super) fn draw_rep_params(
         rep.geom_dirty = true;
     }
     out
+}
+
+fn draw_visuals_tab(ui: &mut egui::Ui, rep: &mut Representation) -> bool {
+    let mut options = rep.material.options();
+    let pick_color = |ui: &mut egui::Ui, rgb: &mut [u8; 3]| {
+        let mut color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        if color_dropdown(ui, &mut color, rep.color_preferences.discrete_palette()) {
+            *rgb = [color.r(), color.g(), color.b()];
+            return true;
+        }
+        false
+    };
+    let outline = &mut options.silhouette;
+    let light = &mut options.light;
+    let mut changed = false;
+    egui::Grid::new("rep_visuals").num_columns(3).show(ui, |ui| {
+        ui.label("Silhouette").on_hover_text("Outline width in pixels. Set to zero to hide the outline.");
+        changed |= ui.add(egui::Slider::new(&mut outline.width, 0..=4).suffix(" px")).changed();
+        changed |= pick_color(ui, &mut outline.color);
+        ui.end_row();
+        for (label, strength, hint) in [
+            ("Glow", &mut light.glow, "Brighten this representation and add a soft halo around it."),
+            ("Emission", &mut light.emission, "Illuminate nearby surfaces with light from this representation."),
+        ] {
+            ui.label(label).on_hover_text(hint);
+            changed |= ui.add(egui::Slider::new(strength, 0.0..=8.0).step_by(0.05)).changed();
+            ui.end_row();
+        }
+    });
+    if light.glow > 0.0 || light.emission > 0.0 {
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut light.custom_color, "Custom color").on_hover_text(
+                "Use one color for glow and emission. Clear to use the representation’s colors.").changed();
+            if light.custom_color {
+                changed |= pick_color(ui, &mut light.emission_color);
+            }
+        });
+    }
+    if changed {
+        // Surface effects are read per draw and leave the geometry unchanged.
+        rep.material = rep.material.with_options(options);
+    }
+    changed
 }
 
 impl App {
@@ -1616,8 +1662,8 @@ mod rep_panel_tests {
             "Element has no options, so the Color tab must fall back to Style"
         );
 
-        // Style and Traj are unconditional — neither may ever be taken away.
-        for tab in [SettingsTab::Style, SettingsTab::Traj] {
+        // These tabs remain available even for a molecule without a periodic box.
+        for tab in [SettingsTab::Style, SettingsTab::Traj, SettingsTab::Visuals] {
             let mut rep = Representation::new(RepKind::Lines);
             rep.settings_tab = tab;
             assert_eq!(params_tab(&mut rep, false), tab, "{tab:?} must always be available");
@@ -1631,7 +1677,7 @@ mod rep_panel_tests {
     fn every_style_draws_on_every_available_tab() {
         for theme in [ThemeMode::Dark, ThemeMode::Light] {
             for kind in RepKind::ALL {
-                for tab in [SettingsTab::Style, SettingsTab::Traj, SettingsTab::Periodic] {
+                for tab in [SettingsTab::Style, SettingsTab::Traj, SettingsTab::Periodic, SettingsTab::Visuals] {
                     let mut rep = Representation::new(kind);
                     rep.settings_tab = tab;
                     run(theme, |ui| {
@@ -1648,6 +1694,142 @@ mod rep_panel_tests {
                 });
             }
         }
+    }
+
+    #[test]
+    fn style_picker_restores_surface_parameters_after_cartoon() {
+        let ctx = egui::Context::default();
+        let mut rep = Representation::new(RepKind::Surface);
+        let surface = RepParams::Surface { probe: 0.22, quality: 4, smoothing: 3 };
+        rep.params = surface;
+        let defaults = RepDefaults::default();
+        let frame = |rep: &mut Representation, events| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 600.0))),
+            events, ..Default::default()
+        }, |ui| {
+            style_picker(ui, rep, &defaults);
+            draw_rep_params(ui, rep, false, None);
+        });
+        let click = |rep: &mut Representation, label| {
+            for _ in 0..15 { let _ = frame(rep, vec![]); }
+            let output = frame(rep, vec![]);
+            let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing style {label}"));
+            for pressed in [true, false] {
+                frame(rep, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                    pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+        };
+        click(&mut rep, "Surface");
+        click(&mut rep, "Cartoon");
+        assert_eq!(rep.kind, RepKind::Cartoon);
+        click(&mut rep, "Cartoon");
+        click(&mut rep, "Surface");
+        assert_eq!(rep.params, surface);
+    }
+
+    #[test]
+    fn visuals_sliders_enable_and_disable_independently() {
+        let ctx = egui::Context::default();
+        let mut rep = Representation::new(RepKind::Cartoon);
+        let frame = |rep: &mut Representation, events| ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 480.0))),
+            events, ..Default::default()
+        }, |ui| { draw_visuals_tab(ui, rep); });
+        let _ = frame(&mut rep, vec![]);
+        let output = frame(&mut rep, vec![]);
+        let rails: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.rect.width() >= 70.0 && r.rect.height() < 15.0 => Some(r.rect),
+            _ => None,
+        }).collect();
+        assert_eq!(rails.len(), 3);
+        for (index, rail) in rails.iter().enumerate() {
+            for active in [true, false] {
+                let pos = if active { rail.center() } else { rail.left_center() + egui::vec2(1.0, 0.0) };
+                for pressed in [true, false] {
+                    frame(&mut rep, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+                let word = rep.material.light_word();
+                let enabled = [rep.material.outline_word() != 0, word & 0x00ff_0000 != 0, word >> 24 != 0];
+                assert_eq!(enabled, std::array::from_fn(|i| active && index == i));
+            }
+        }
+    }
+
+    #[test]
+    fn both_visuals_colors_use_the_active_palette() {
+        for outline in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, &AppearanceSettings::default());
+            let mut rep = Representation::new(RepKind::Cartoon);
+            rep.settings_tab = SettingsTab::Visuals;
+            let preset = [17, 91, 147, 255];
+            std::sync::Arc::make_mut(&mut rep.color_preferences).categorical[0] = preset;
+            let mut opts = rep.material.options();
+            opts.silhouette.width = 1;
+            opts.silhouette.color = [183, 41, 77];
+            opts.light.emission = 2.0;
+            opts.light.emission_color = [215, 173, 47];
+            rep.material = rep.material.with_options(opts);
+            let frame = |rep: &mut Representation, events| ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(850.0, 750.0))),
+                events, ..Default::default()
+            }, |ui| { draw_rep_params(ui, rep, true, None); });
+            let click = |rep: &mut Representation, rgb: [u8; 3]| {
+                // Wait for the popup to finish fading in before sampling its colors.
+                for _ in 0..15 { let _ = frame(rep, vec![]); }
+                let output = frame(rep, vec![]);
+                let pos = output.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) if r.fill.to_array()[..3] == rgb => Some(r.rect.center()),
+                    _ => None,
+                }).unwrap_or_else(|| panic!("missing swatch {rgb:?}, visible text: {:?}", output.shapes.iter().filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()), _ => None,
+                }).collect::<Vec<_>>()));
+                for pressed in [true, false] {
+                    frame(rep, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                        pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+                    }]);
+                }
+            };
+            click(&mut rep, if outline { opts.silhouette.color } else { opts.light.emission_color });
+            click(&mut rep, [17, 91, 147]);
+            let result = rep.material.options();
+            if outline {
+                assert_eq!(result.silhouette.color, [17, 91, 147]);
+                assert_eq!(result.light.emission_color, opts.light.emission_color);
+            } else {
+                assert_eq!(result.light.emission_color, [17, 91, 147]);
+                assert_eq!(result.silhouette, opts.silhouette);
+            }
+        }
+    }
+
+    #[test]
+    fn cartoon_dimensions_precede_detail_and_cutouts_share_a_row() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &AppearanceSettings::default());
+        let mut rep = Representation::new(RepKind::Cartoon);
+        let mut draw = || ctx.run_ui(egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320.0, 480.0))),
+            ..Default::default()
+        }, |ui| {
+            draw_rep_params(ui, &mut rep, false, None);
+        });
+        let _ = draw(); // Measure the grid columns before checking their positions.
+        let output = draw();
+        let pos = |label: &str| output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+            _ => None,
+        }).unwrap_or_else(|| panic!("missing cartoon control {label}"));
+        assert!(pos("Bevel height (nm)").y < pos("Spline subdivisions").y);
+        assert!(pos("Spline subdivisions").y < pos("Adaptive detail").y);
+        assert_eq!(pos("Ribbon cutouts").y, pos("Filled cutouts").y);
+        assert!(pos("Ribbon cutouts").x < pos("Filled cutouts").x);
     }
 
     /// Standard height and readable labels, with compact widths that stay fixed across selections.
@@ -1752,18 +1934,19 @@ mod picker_panel_fit_tests {
 /// Shared geometry controls for representation edits and persisted style defaults.
 pub(super) fn draw_style_options(ui: &mut egui::Ui, params: &mut RepParams) -> bool {
     let mut changed = draw_style_dimensions(ui, params);
-    changed |= draw_style_toggles(ui, params);
-    changed
-}
-
-fn draw_style_toggles(ui: &mut egui::Ui, params: &mut RepParams) -> bool {
-    let RepParams::Cartoon { cutouts, cutout_membrane, .. } = params else { return false; };
-    let mut changed = ui.checkbox(cutouts, "Ribbon cutouts")
-        .on_hover_text("Rounded rectangular windows between adjacent backbone atoms in helices and sheets.")
-        .changed();
-    changed |= ui.add_enabled(*cutouts, egui::Checkbox::new(cutout_membrane, "Filled cutouts"))
-        .on_hover_text("Fill each cutout with a very thin recessed membrane, smoothly bevelled into the ribbon on both sides.")
-        .changed();
+    if let RepParams::Cartoon { cutouts, cutout_membrane, adaptive_detail, .. } = params {
+        changed |= ui.checkbox(adaptive_detail, "Adaptive detail")
+            .on_hover_text("Halve spline subdivisions during trajectory playback (minimum 4). Pausing and exporting use full detail.")
+            .changed();
+        ui.horizontal_wrapped(|ui| {
+            changed |= ui.checkbox(cutouts, "Ribbon cutouts")
+                .on_hover_text("Rounded rectangular windows between adjacent backbone atoms in helices and sheets.")
+                .changed();
+            changed |= ui.add_enabled(*cutouts, egui::Checkbox::new(cutout_membrane, "Filled cutouts"))
+                .on_hover_text("Fill each cutout with a very thin recessed membrane, smoothly bevelled into the ribbon on both sides.")
+                .changed();
+        });
+    }
     changed
 }
 
@@ -1818,7 +2001,7 @@ fn draw_style_dimensions(ui: &mut egui::Ui, params: &mut RepParams) -> bool {
                     .on_hover_text("0: sharp color split at the midpoint. 1: smooth gradient along the entire bond.").changed();
                 ui.end_row();
             }
-            RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, .. } => {
+            RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, subdivisions, .. } => {
                 ui.label("Coil radius (nm)");
                 changed |= ui.add(egui::Slider::new(coil_radius, 0.02..=0.08)).changed();
                 ui.end_row();
@@ -1832,6 +2015,9 @@ fn draw_style_dimensions(ui: &mut egui::Ui, params: &mut RepParams) -> bool {
                     .on_hover_text("Height of edge ridges above the ribbon surface; 0 disables them");
                 changed |= ui.add(egui::Slider::new(bevel_height, 0.0..=0.05)
                     .max_decimals(3)).changed();
+                ui.end_row();
+                ui.label("Spline subdivisions").on_hover_text("Number of spline intervals per residue at full detail.");
+                changed |= ui.add(egui::Slider::new(subdivisions, 4..=24)).changed();
                 ui.end_row();
             }
             RepParams::Surface { probe, quality, smoothing } => {

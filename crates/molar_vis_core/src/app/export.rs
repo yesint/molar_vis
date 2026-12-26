@@ -113,6 +113,14 @@ impl App {
 
         // Fallback: high-res capture of the rasterized view (WebGL2 / no compute), or the wasm
         // path (GI/ray tracing needs compute, unavailable on WebGL2).
+        // The last viewport frame may have used a cheaper playback mesh.
+        if self.scene.molecules.iter().flat_map(|m| &m.reps).any(|rep|
+            rep.cartoon_cache.as_ref().is_some_and(|cache| cache.reduced()))
+        {
+            super::build::rebuild_dirty(&mut self.scene, &self.renderer, &self.settings,
+                self.view_dirty, &rs, self.last_gray_active, false);
+            self.view_dirty = true;
+        }
         let aspect = out_w as f32 / out_h as f32;
         let view = self.camera.view();
         let proj = self.camera.proj(aspect);
@@ -122,12 +130,7 @@ impl App {
             out_h,
             view,
             proj,
-            self.camera.is_perspective(),
-            self.camera.cue_uniform(),
-            self.camera.ao_uniform(),
-            self.camera.shadow_uniform(),
-            self.camera.background,
-            self.camera.eye_depth_range(),
+            &self.camera,
             &self.scene,
         );
 

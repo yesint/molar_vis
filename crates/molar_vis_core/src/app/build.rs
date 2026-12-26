@@ -469,9 +469,7 @@ mod tests {
             app.camera.depth_bounds = app.scene.visible_depth_bounds();
             let camera = &app.camera;
             let capture = app.renderer.capture_begin(&rs, 480, 360,
-                camera.view(), camera.proj(480.0 / 360.0), camera.is_perspective(),
-                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(),
-                camera.background, camera.eye_depth_range(), &app.scene);
+                camera.view(), camera.proj(480.0 / 360.0), camera, &app.scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let image = capture.read();
             image.save(output.join(format!("member-{member:02}.png"))).unwrap();
@@ -788,8 +786,6 @@ gray_active: Option<crate::scene::MolId>,
 options: RebuildOptions,
 ) -> bool {
     let RebuildOptions { background, preserve_cached_ss } = options;
-    #[cfg(target_arch = "wasm32")]
-    let _ = background;
     if let RepParams::Interactions { settings: interactions } = settings.reps.style_params(RepKind::Interactions) {
         scene.interaction_settings = interactions;
     }
@@ -807,7 +803,12 @@ options: RebuildOptions,
     // molecule changed (its own or the partner's coords/selection).
     let mut mol_changed = vec![false; scene.molecules.len()];
     for (mi, mol) in scene.molecules.iter_mut().enumerate() {
+        // Rebuild on play/pause even if the trajectory index has not changed.
+        let preview = background && mol.trajectory.playing && gray_active.is_none();
         for rep in &mut mol.reps {
+            if let Some(cache) = &mut rep.cartoon_cache {
+                rep.coords_dirty |= cache.set_detail(preview);
+            }
             if rep.color_preferences != preferences {
                 rep.color_preferences = preferences.clone();
                 rep.geom_dirty = true;
@@ -960,9 +961,12 @@ options: RebuildOptions,
                         ss.as_ref(),
                         mol.trajectory.frames.first().unwrap_or_else(|| mol.data.state()),
                     );
-                    let cartoon_cache = geometry::CartoonCache::new(
+                    let mut cartoon_cache = geometry::CartoonCache::new(
                         &bound, n_atoms, &rep.params, rep.color_spec(), rep.material, ss.as_ref(),
                     );
+                    if let Some(cache) = &mut cartoon_cache {
+                        cache.set_detail(preview);
+                    }
                     let mut result = prepare_geometry(&bound, state, n_atoms, &rep.params,
                         rep.color_spec(), rep.material, ss.as_ref(), cartoon_cache.as_ref(), dashed,
                         background_allowed, || primitive_cache.as_ref().map_or_else(
@@ -1481,8 +1485,7 @@ mod geometry_job_tests {
         let mut camera=crate::camera::Camera::frame_bbox(lo,hi,0.8);
         camera.ao.enabled=false;camera.shadow.enabled=false;
         let capture=|renderer:&mut SceneRenderer,scene:&Scene,camera:&crate::camera::Camera| {
-            renderer.render_scene(&rs,[160,120],camera.view(),camera.proj(4.0/3.0),camera.is_perspective(),
-                camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),camera.background,camera.eye_depth_range(),1.0,scene);
+            renderer.render_scene(&rs,[160,120],camera.view(),camera.proj(4.0/3.0),camera,1.0,scene);
             let cap=renderer.read_live_for_test(&rs,[160,120]);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();cap.read()
         };
@@ -1551,8 +1554,7 @@ mod geometry_job_tests {
             assert_eq!(bytemuck::cast_slice::<_,u8>(&mesh.vertices),bytemuck::cast_slice::<_,u8>(&fresh.mesh.vertices));
             assert_eq!(mesh.indices,fresh.mesh.indices);assert_eq!(mesh.vert_atom,fresh.mesh.vert_atom);
             let capture=|renderer:&mut SceneRenderer,scene:&Scene| {
-                let cap=renderer.capture_begin(&rs,160,120,camera.view(),camera.proj(4.0/3.0),camera.is_perspective(),
-                    camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),camera.background,camera.eye_depth_range(),scene);
+                let cap=renderer.capture_begin(&rs,160,120,camera.view(),camera.proj(4.0/3.0),&camera,scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();cap.read()
             };
             let cached=capture(&mut renderer,&scene);
@@ -1616,8 +1618,7 @@ mod geometry_job_tests {
             previous = Some(buffers);
             let capture = |renderer: &mut SceneRenderer, scene: &Scene| {
                 let cap = renderer.capture_begin(&rs, 320, 240, camera.view(), camera.proj(4.0/3.0),
-                    camera.is_perspective(), camera.cue_uniform(), camera.ao_uniform(),
-                    camera.shadow_uniform(), camera.background, camera.eye_depth_range(), scene);
+                    &camera, scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 cap.read()
             };
@@ -1717,6 +1718,40 @@ mod geometry_job_tests {
     }
 
     #[test]
+    #[ignore = "requires GPU uploads"]
+    fn adaptive_cartoon_restores_full_detail_on_pause_and_capture() {
+        let rs = crate::render::test_gpu();
+        let settings = Settings::default();
+        let renderer = SceneRenderer::new(&rs, &settings.rendering);
+        let raw = crate::data::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../../tests/2lao.pdb"))).unwrap();
+        let mut scene = Scene::default();
+        scene.add(raw, &settings.reps);
+        let mol = &mut scene.molecules[0];
+        let state = mol.render_state().clone();
+        mol.append_frames(vec![state.clone(), state]);
+        let mut rep = Representation::new(RepKind::Cartoon);
+        rep.params.set_named("adaptive_detail", &true.into()).unwrap();
+        mol.reps = vec![rep];
+        let mut rebuild = |playing, interactive| {
+            scene.molecules[0].trajectory.playing = playing;
+            rebuild_dirty(&mut scene, &renderer, &settings, false, &rs, None, interactive);
+            let rep = &scene.molecules[0].reps[0];
+            assert_eq!(rep.cached_geometry(settings.behavior.dashed_pbc_bonds).is_none(),
+                playing && interactive);
+            let mesh = &rep.mesh_cache.as_ref().unwrap().mesh;
+            assert_eq!(mesh.vertices.len(), mesh.vert_atom.len());
+            mesh.indices.len()
+        };
+        let reduced = rebuild(true, true);
+        let full = rebuild(false, true);
+        assert!(reduced > 0 && reduced < full);
+        assert_eq!(rebuild(true, true), reduced);
+        assert_eq!(rebuild(true, false), full);
+        assert_eq!(rebuild(true, true), reduced);
+    }
+
+    #[test]
     #[ignore = "requires native GPU; verifies asynchronous mesh invalidation and capture barriers"]
     fn background_meshes_follow_edits_and_never_replace_newer_geometry() {
         let rs = crate::render::test_gpu();
@@ -1791,7 +1826,7 @@ mod unobstructed_render_tests {
         app.last_size = [640, 360];
         app.set_rep_style(0, 0, "cartoon").unwrap();
         let protein = &mut app.scene.molecules[0].reps[0];
-        protein.params = RepParams::Cartoon { coil_radius: 0.03, ribbon_width: 0.15, ribbon_thickness: 0.03, bevel_height: 0.0, cutouts: false, cutout_membrane: false };
+        protein.params = RepParams::Cartoon { subdivisions: 12, adaptive_detail: false, coil_radius: 0.03, ribbon_width: 0.15, ribbon_thickness: 0.03, bevel_height: 0.0, cutouts: false, cutout_membrane: false };
         protein.sel_text = "not apolh".into();
         protein.sel_dirty = true;
         protein.color = ColorMethod::Solid([140,140,140,255]);
@@ -1815,8 +1850,7 @@ mod unobstructed_render_tests {
             app.camera.depth_bounds = app.scene.visible_depth_bounds();
             let c = &app.camera;
             let cap = app.renderer.capture_begin(&rs, 640, 360, c.view(), c.proj(640.0/360.0),
-                c.is_perspective(), c.cue_uniform(), c.ao_uniform(), c.shadow_uniform(),
-                c.background, c.eye_depth_range(), &app.scene);
+                c, &app.scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             cap.read()
         };
@@ -1880,8 +1914,7 @@ mod unobstructed_render_tests {
         scene.add(raw, &crate::settings::RepDefaults::default());
         let capture = |renderer: &mut SceneRenderer, scene: &Scene, camera: &Camera, w, h| {
             let cap = renderer.capture_begin(&rs, w, h, camera.view(), camera.proj(w as f32 / h as f32),
-                camera.is_perspective(), camera.cue_uniform(), camera.ao_uniform(),
-                camera.shadow_uniform(), camera.background, camera.eye_depth_range(), scene);
+                camera, scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             cap.read()
         };
@@ -1997,8 +2030,7 @@ mod aromatic_render_tests {
                 for tilt in [0.0, 0.65] {
                     camera.orientation = glam::Quat::from_rotation_x(tilt);
                     let cap = renderer.capture_begin(&rs, 320, 240, camera.view(), camera.proj(4.0 / 3.0),
-                        camera.is_perspective(), camera.cue_uniform(), camera.ao_uniform(),
-                        camera.shadow_uniform(), camera.background, camera.eye_depth_range(), &scene);
+                        &camera, &scene);
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     let raster = cap.read();
                     renderer.prepare_raytrace(&rs, &scene, &camera, [320, 240], true);

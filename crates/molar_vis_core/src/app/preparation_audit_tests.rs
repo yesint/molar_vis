@@ -290,12 +290,7 @@ fn prepared_small_inputs_match_images() {
                         120,
                         camera.view(),
                         camera.proj(4.0 / 3.0),
-                        camera.is_perspective(),
-                        camera.cue_uniform(),
-                        camera.ao_uniform(),
-                        camera.shadow_uniform(),
-                        camera.background,
-                        camera.eye_depth_range(),
+                        &camera,
                         &scene,
                     );
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

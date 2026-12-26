@@ -184,8 +184,7 @@ fn visible_camera_preparation_matches_images() {
                 renderer.audit_include_hidden_cameras = reference;
                 renderer.shadow_key = None;
                 let cap = renderer.capture_begin(&rs,160,120,camera.view(),camera.proj(4.0/3.0),
-                    camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-                    camera.background,camera.eye_depth_range(),&scene);
+                    &camera,&scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 let image = cap.read();
                 if let Ok(dir) = std::env::var("MOLAR_VIS_TEST_IMAGES") {

@@ -274,3 +274,18 @@ fn fs_oit(in: VsOut) -> OitOut {
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     return compute_hit(in).depth;
 }
+
+struct MaskOut {
+    @location(0) mask: vec2<u32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_mask(in: VsOut) -> MaskOut {
+    let hit = compute_hit(in);
+    if (envelope_hidden(hit.position, in.instance, false)) { discard; }
+    let base = in.color;
+    let depth = hit.depth;
+    if (base.a <= 0.0) { discard; }
+    return MaskOut(lit_mask(camera.depth_range, depth, base, in.mat, hit.position, hit.normal, camera.cue), depth);
+}

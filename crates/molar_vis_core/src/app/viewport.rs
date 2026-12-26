@@ -68,7 +68,9 @@ impl App {
                 self.view_dirty,
                 render_state,
                 gray_active,
-                true,
+                // Prepare the full cartoon mesh before a native image save,
+                // preserving the same SS assignment and label anchors.
+                !(self.rt.warm_shown && matches!(self.rt.warm, Some(RtKind::Save { .. }))),
             );
             self.camera.depth_bounds = self.scene.visible_depth_bounds();
 
@@ -213,7 +215,7 @@ impl App {
             // geometry: multi-order bond strands are offset along the screen perpendicular, so a
             // rotation changes the primitives themselves (a trace is only started on demand, so
             // this costs one gather per trace at worst — negligible beside the trace).
-            if geom_changed || cam_changed {
+            if scene_dirty {
                 self.rt.scene_dirty = true;
             }
 
@@ -309,12 +311,7 @@ impl App {
                     size_px,
                     view,
                     proj,
-                    self.camera.is_perspective(),
-                    self.camera.cue_uniform(),
-                    self.camera.ao_uniform(),
-                    self.camera.shadow_uniform(),
-                    self.camera.background,
-                    self.camera.eye_depth_range(),
+                    &self.camera,
                     glow_pulse,
                     &self.scene,
                 );

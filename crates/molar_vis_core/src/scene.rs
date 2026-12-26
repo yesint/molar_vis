@@ -221,6 +221,9 @@ pub struct Representation {
     pub(crate) color_preferences: std::sync::Arc<crate::color::ColorPreferences>,
     pub kind: RepKind,
     pub params: RepParams,
+    /// Last settings for each previously visited, inactive style. Snapshots and
+    /// duplicates share this small list until the next style change.
+    pub(crate) inactive_styles: std::sync::Arc<[RepParams]>,
     /// For an **Interactions** rep only: the partner representation it detects contacts
     /// against, keyed by the partner molecule's [`MoleculeSource`] + its rep index. The
     /// source is stable *and* serializable, so this survives undo/redo **and** a session
@@ -323,6 +326,22 @@ pub struct Representation {
 }
 
 impl Representation {
+    /// Keep a single live copy of the active parameters. All edits, including
+    /// scripts and the Defaults button, are captured when leaving the style.
+    pub(crate) fn set_style(&mut self, initial: RepParams) {
+        let kind = initial.kind();
+        if self.kind == kind { return; }
+        self.params = if let Some(i) = self.inactive_styles.iter().position(|p| p.kind() == kind) {
+            let saved = std::sync::Arc::make_mut(&mut self.inactive_styles);
+            std::mem::replace(&mut saved[i], self.params)
+        } else {
+            self.inactive_styles = self.inactive_styles.iter().copied().chain([self.params]).collect();
+            initial
+        };
+        self.kind = kind;
+        self.geom_dirty = true;
+    }
+
     /// Material-only surface edits can reuse a displayed, ungrayed mesh. Other
     /// edits and in-flight builds keep the full rebuild path.
     pub(crate) fn set_material(&mut self, material: Material) {
@@ -399,9 +418,15 @@ impl Representation {
     pub(crate) fn cached_geometry(&self, dashed: bool) -> Option<geometry::GeometryRef<'_>> {
         if self.geometry_pending() || self.sel_dirty || self.geom_dirty || self.coords_dirty || self.appearance_dirty || self.sel.is_none()
             || self.geometry_cache_dashed != Some(dashed)
+            || self.cartoon_cache.as_ref().is_some_and(|cache| cache.reduced())
         {
             return None;
         }
+        self.displayed_geometry()
+    }
+
+    /// The geometry on screen, including reduced-detail trajectory frames.
+    pub(crate) fn displayed_geometry(&self) -> Option<geometry::GeometryRef<'_>> {
         let mut geom = self.geometry_cache.as_ref()?.as_ref();
         if self.kind.draws_mesh() {
             geom.mesh = &self.mesh_cache.as_ref()?.mesh;
@@ -474,6 +499,7 @@ impl Representation {
             self.periodic,
             self.smooth_window,
         );
+        r.inactive_styles = self.inactive_styles.clone();
         r.charge_kind = self.charge_kind;
         r.color_preferences = self.color_preferences.clone();
         r.partner = self.partner.clone();
@@ -524,6 +550,7 @@ impl Representation {
             label: None,
             kind,
             params,
+            inactive_styles: Default::default(),
             partner: None,
             color,
             material,
@@ -584,6 +611,8 @@ pub enum SettingsTab {
     Traj,
     /// Periodic-image rendering.
     Periodic,
+    /// Per-representation silhouette, glow and emission.
+    Visuals,
     /// Options of the active color scheme. Only shown for schemes that have any —
     /// currently just `Charge` (partial vs formal, and computing partial charges).
     Color,

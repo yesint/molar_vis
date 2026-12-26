@@ -68,8 +68,7 @@ fn audit_surface_and_render_baseline() {
                     camera.orientation = glam::Quat::from_rotation_y(iteration as f32 * 0.01);
                     let start = Instant::now();
                     renderer.render_scene(&rs, [640,480], camera.view(), camera.proj(4.0/3.0),
-                        camera.is_perspective(), camera.cue_uniform(), camera.ao_uniform(),
-                        camera.shadow_uniform(), camera.background, camera.eye_depth_range(), 1.0, &scene);
+                        &camera, 1.0, &scene);
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     if iteration >= 4 { times.push(start.elapsed().as_secs_f64()*1000.0); }
                 }
@@ -77,8 +76,7 @@ fn audit_surface_and_render_baseline() {
                 measure(format!("raster-{label}"), times);
                 camera.orientation = glam::Quat::from_rotation_y(0.23);
                 let cap = renderer.capture_begin(&rs, 640,480, camera.view(), camera.proj(4.0/3.0),
-                    camera.is_perspective(), camera.cue_uniform(), camera.ao_uniform(),
-                    camera.shadow_uniform(), camera.background, camera.eye_depth_range(), &scene);
+                    &camera, &scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 cap.read().save(dir.join(format!("{label}.png"))).unwrap();
             }
@@ -133,8 +131,7 @@ fn audit_effect_endpoints() {
                 camera.depth_cue.enabled = true;
                 let label = format!("{material:?}-{projection:?}-{case}");
                 let cap = renderer.capture_begin(&rs,192,144,camera.view(),camera.proj(4.0/3.0),
-                    camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),
-                    camera.shadow_uniform(),camera.background,camera.eye_depth_range(),&scene);
+                    &camera,&scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 cap.read().save(dir.join(format!("raster-{label}.png"))).unwrap();
                 renderer.prepare_raytrace(&rs,&scene,&camera,[192,144],true);
@@ -156,8 +153,7 @@ fn audit_effect_endpoints() {
                             }
                         } else {
                             renderer.render_scene(&rs,[640,480],moving.view(),moving.proj(4.0/3.0),
-                                moving.is_perspective(),moving.cue_uniform(),moving.ao_uniform(),
-                                moving.shadow_uniform(),moving.background,moving.eye_depth_range(),1.0,&scene);
+                                &moving,1.0,&scene);
                         }
                         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                         if iteration >= 3 { samples.push(start.elapsed().as_secs_f64()*1000.0); }
@@ -204,8 +200,7 @@ fn zero_strength_raster_shader_paired_benchmark() {
                 renderer.shadow_key = None;
                 let start = std::time::Instant::now();
                 renderer.render_scene(&rs,[640,480],camera.view(),camera.proj(4.0/3.0),
-                    camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),
-                    camera.shadow_uniform(),camera.background,camera.eye_depth_range(),1.0,&scene);
+                    &camera,1.0,&scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 elapsed[mode] = start.elapsed().as_secs_f64()*1000.0;
                 if iteration>=5 { times[mode].push(elapsed[mode]); }
@@ -215,8 +210,7 @@ fn zero_strength_raster_shader_paired_benchmark() {
         let images = pipelines.each_ref().map(|pipeline| {
             renderer.ssao_pipeline = Some(pipeline.clone());
             let cap = renderer.capture_begin(&rs,192,144,camera.view(),camera.proj(4.0/3.0),
-                camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),
-                camera.shadow_uniform(),camera.background,camera.eye_depth_range(),&scene);
+                &camera,&scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap(); cap.read()
         });
         assert_eq!(images[0],images[1]);
@@ -264,8 +258,7 @@ fn transparency_targets_allocate_on_demand() {
         let mut pictures = Vec::new();
         for renderer in &mut renderers {
             renderer.render_scene(&rs,size,camera.view(),camera.proj(4.0/3.0),
-                camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-                camera.background,camera.eye_depth_range(),1.0,&scene);
+                &camera,1.0,&scene);
             let cap = renderer.begin_readback(&rs,&renderer.targets.color_tex,full_size,size);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap(); pictures.push(cap.read());
         }
@@ -277,8 +270,7 @@ fn transparency_targets_allocate_on_demand() {
         if case == 3 { assert_eq!(retained.as_ref().unwrap(),&candidate.targets.accum_view); }
         let live = candidate.targets.accum_view.clone();
         let cap = candidate.capture_begin(&rs,size[0],size[1],camera.view(),camera.proj(4.0/3.0),
-            camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-            camera.background,camera.eye_depth_range(),&scene);
+            &camera,&scene);
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         assert_eq!(pictures[0],cap.read());
         assert_eq!(live,candidate.targets.accum_view,"capture must restore live targets");
@@ -305,8 +297,7 @@ fn transparency_targets_allocate_on_demand() {
                     let start = std::time::Instant::now();
                     if resize || (iteration == 0 && !first_use) { install(renderer,[640*settings.ssaa,480*settings.ssaa],mode==0 || transparent); }
                     renderer.render_scene(&rs,[640,480],camera.view(),camera.proj(4.0/3.0),
-                        camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-                        camera.background,camera.eye_depth_range(),1.0,&scene);
+                        &camera,1.0,&scene);
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     elapsed[mode] = start.elapsed().as_secs_f64()*1000.0;
                     if iteration>=5 { times[mode].push(elapsed[mode]); }
@@ -359,9 +350,7 @@ fn normal_targets_allocate_on_demand() {
             if renderers[0].targets.size!=full_size {install(&mut renderers[0],full_size,true);}
             let mut pictures=Vec::new();
             for renderer in &mut renderers {
-                renderer.render_scene(&rs,size,camera.view(),camera.proj(4.0/3.0),camera.is_perspective(),
-                    camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),camera.background,
-                    camera.eye_depth_range(),1.0,&scene);
+                renderer.render_scene(&rs,size,camera.view(),camera.proj(4.0/3.0),&camera,1.0,&scene);
                 let cap=renderer.begin_readback(&rs,&renderer.targets.color_tex,full_size,size);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();pictures.push(cap.read());
             }
@@ -377,17 +366,14 @@ fn normal_targets_allocate_on_demand() {
             let mut captures=Vec::new();
             for renderer in &mut renderers {
                 let cap=renderer.capture_begin(&rs,192,144,capture_camera.view(),capture_camera.proj(4.0/3.0),
-                    capture_camera.is_perspective(),capture_camera.cue_uniform(),capture_camera.ao_uniform(),
-                    capture_camera.shadow_uniform(),capture_camera.background,capture_camera.eye_depth_range(),&scene);
+                    &capture_camera,&scene);
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();captures.push(cap.read());
             }
             assert_eq!(captures[0],captures[1]);
             assert_eq!(live,renderers[1].targets.normal_view,"capture restores live normal bindings");
             // Render the live scene again to exercise the restored bind group.
             let renderer=&mut renderers[1];
-            renderer.render_scene(&rs,size,camera.view(),camera.proj(4.0/3.0),camera.is_perspective(),
-                camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),camera.background,
-                camera.eye_depth_range(),1.0,&scene);
+            renderer.render_scene(&rs,size,camera.view(),camera.proj(4.0/3.0),&camera,1.0,&scene);
             let cap=renderer.begin_readback(&rs,&renderer.targets.color_tex,full_size,size);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();assert_eq!(pictures[0],cap.read());
             if let Ok(dir)=std::env::var("MOLAR_VIS_TEST_IMAGES") {
@@ -415,9 +401,7 @@ fn normal_targets_allocate_on_demand() {
                     }
                     let start=std::time::Instant::now();
                     if resize {install(renderer,size.map(|n|n*2),mode==0 || effects);}
-                    renderer.render_scene(&rs,size,camera.view(),camera.proj(aspect),camera.is_perspective(),
-                        camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),camera.background,
-                        camera.eye_depth_range(),1.0,&scene);
+                    renderer.render_scene(&rs,size,camera.view(),camera.proj(aspect),&camera,1.0,&scene);
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     elapsed[mode]=start.elapsed().as_secs_f64()*1000.0;
                     if iteration>=5 {times[mode].push(elapsed[mode]);}
@@ -461,8 +445,7 @@ fn unused_normal_attachment_parity_and_performance() {
     let mut scene = Scene::default(); scene.add(raw,&crate::settings::RepDefaults::default());
     let capture = |renderer:&mut SceneRenderer,scene:&Scene,camera:&Camera| {
         let cap = renderer.capture_begin(&rs,192,144,camera.view(),camera.proj(4.0/3.0),
-            camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-            camera.background,camera.eye_depth_range(),scene);
+            camera,scene);
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap(); cap.read()
     };
     for style in [RepKind::Vdw,RepKind::Licorice,RepKind::Lines,RepKind::Cartoon,RepKind::Surface] {
@@ -505,8 +488,7 @@ fn unused_normal_attachment_parity_and_performance() {
                     renderer.shadow_key = None;
                     let start=std::time::Instant::now();
                     renderer.render_scene(&rs,[640,480],camera.view(),camera.proj(4.0/3.0),
-                        camera.is_perspective(),camera.cue_uniform(),camera.ao_uniform(),camera.shadow_uniform(),
-                        camera.background,camera.eye_depth_range(),1.0,&scene);
+                        &camera,1.0,&scene);
                     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     elapsed[mode]=start.elapsed().as_secs_f64()*1000.0;
                     if iteration>=5 {times[mode].push(elapsed[mode]);}
@@ -535,6 +517,9 @@ fn unused_normal_attachment_parity_and_performance() {
 
 #[test]
 fn shared_shaders_validate_without_a_gpu() {
+    let overlay = wgpu::naga::front::wgsl::parse_str(include_str!("shaders/surface_effects.wgsl")).unwrap();
+    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all()).validate(&overlay).unwrap();
     for (name, source) in [
         ("sphere", include_str!("shaders/sphere.wgsl")),
         ("cylinder", include_str!("shaders/cylinder.wgsl")),
@@ -764,12 +749,7 @@ fn helix_closeup_render() {
             h,
             camera.view(),
             camera.proj(w as f32 / h as f32),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            &camera,
             &scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -894,12 +874,7 @@ fn raster_and_trace_at(
         h,
         camera.view(),
         camera.proj(w as f32 / h as f32),
-        camera.is_perspective(),
-        camera.cue_uniform(),
-        camera.ao_uniform(),
-        camera.shadow_uniform(),
-        camera.background,
-        camera.eye_depth_range(),
+        camera,
         scene,
     );
     rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -949,6 +924,7 @@ fn populate_rep_at(
         true,
     );
     rep.gpu = renderer.upload(rs, &geom);
+    rep.cache_geometry(geom, mol.n_atoms, true, false);
     rep.sel = Some(sel);
     mol.reps = vec![rep];
 }
@@ -1543,12 +1519,7 @@ fn transparent_envelope_renders_duplicate_primitives_once() {
             240,
             camera.view(),
             camera.proj(320.0 / 240.0),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            &camera,
             scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1658,12 +1629,7 @@ fn transparent_envelope_molecule_preview() {
                 h,
                 camera.view(),
                 camera.proj(w as f32 / h as f32),
-                camera.is_perspective(),
-                camera.cue_uniform(),
-                camera.ao_uniform(),
-                camera.shadow_uniform(),
-                camera.background,
-                camera.eye_depth_range(),
+                &camera,
                 scene,
             );
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -1747,12 +1713,7 @@ fn mesh_update_replaces_indices_when_counts_match() {
             64,
             camera.view(),
             camera.proj(1.0),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            &camera,
             scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -2125,9 +2086,7 @@ fn precomputed_effect_kernel_matches_original_images() {
                     camera.shadow.softness = softness;
                     let capture = |renderer: &mut SceneRenderer| {
                         let cap = renderer.capture_begin(&rs, 160, 120, camera.view(),
-                            camera.proj(160.0/120.0), camera.is_perspective(), camera.cue_uniform(),
-                            camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-                            camera.eye_depth_range(), &scene);
+                            camera.proj(160.0/120.0), &camera, &scene);
                         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                         cap.read()
                     };
@@ -2203,12 +2162,7 @@ fn shadow_maps_reuse_only_matching_casters_and_light_inputs() {
             72,
             camera.view(),
             camera.proj(96.0 / 72.0),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            camera,
             scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -2537,9 +2491,7 @@ fn custom_mesh_renders_colors_transparency_and_visibility() {
     assert_ne!(*transparent.get_pixel(48, 48), opaque_pixel);
     scene.molecules[0].meshes[0].state.visible = false;
     let capture = |renderer: &mut SceneRenderer, scene: &Scene| {
-        let cap = renderer.capture_begin(&rs, 96, 96, camera.view(), camera.proj(1.0), camera.is_perspective(),
-            camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-            camera.eye_depth_range(), scene);
+        let cap = renderer.capture_begin(&rs, 96, 96, camera.view(), camera.proj(1.0), &camera, scene);
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         cap.read()
     };
@@ -2703,9 +2655,7 @@ fn velvet_cartoon_raster_timings() {
     let mut times = Vec::new();
     for frame in 0..8 {
         let start = std::time::Instant::now();
-        let cap = renderer.capture_begin(&rs, 1000, 800, camera.view(), camera.proj(1.25), camera.is_perspective(),
-            camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-            camera.eye_depth_range(), &scene);
+        let cap = renderer.capture_begin(&rs, 1000, 800, camera.view(), camera.proj(1.25), &camera, &scene);
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let image = cap.read();
         if frame >= 3 { times.push(start.elapsed().as_secs_f64() * 1000.0); }
@@ -2751,9 +2701,7 @@ fn glowing_path_stays_visible_end_on() {
         camera.background.color = if light { [0.94, 0.94, 0.94, 1.0] } else { [0.02, 0.02, 0.05, 1.0] };
         for degrees in [0.0_f32, 1.0, 5.0, 20.0, 45.0, 90.0] {
             camera.orientation = glam::Quat::from_rotation_y(degrees.to_radians());
-            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), false,
-                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-                camera.eye_depth_range(), &scene);
+            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), &camera, &scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let image = cap.read();
             let trace = renderer.capture_begin_raytrace(&rs, 320, 320, &camera, 8).unwrap();
@@ -2849,9 +2797,7 @@ fn glowing_path_stays_below_connected_atoms() {
             &raytrace::RtScene::from_test_mesh_and_spheres(&geom.mesh, geometry::RepKind::Interactions, &geom.spheres));
         for (angle_index, degrees) in [0.0_f32, 45.0, 90.0].into_iter().enumerate() {
             camera.orientation = glam::Quat::from_rotation_y(degrees.to_radians());
-            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), false,
-                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-                camera.eye_depth_range(), &scene);
+            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), &camera, &scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let raster = cap.read();
             let trace = renderer.capture_begin_raytrace(&rs, 320, 320, &camera, 8).unwrap();
@@ -2908,9 +2854,7 @@ fn glowing_path_width_scales_core_and_halo() {
         scene.molecules[0].reps[0].gpu = renderer.upload(&rs, &geom);
         renderer.raytracer.as_mut().unwrap().upload(&rs,
             &raytrace::RtScene::from_test_mesh(&geom.mesh, geometry::RepKind::Interactions));
-        let raster = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), false,
-            camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-            camera.eye_depth_range(), &scene);
+        let raster = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), &camera, &scene);
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let raster = raster.read();
         let trace = renderer.capture_begin_raytrace(&rs, 320, 320, &camera, 8).unwrap();
@@ -2954,9 +2898,7 @@ fn glowing_path_animation_changes_only_enabled_paths() {
         let mut baseline: Option<[image::RgbaImage; 2]> = None;
         for time in [0.0, 0.5, 1.0, 1.5, 2.0] {
             renderer.set_interaction_animation_time(time);
-            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), false,
-                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-                camera.eye_depth_range(), &scene);
+            let cap = renderer.capture_begin(&rs, 320, 320, camera.view(), camera.proj(1.0), &camera, &scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             let raster = cap.read();
             let trace = renderer.capture_begin_raytrace(&rs, 320, 320, &camera, 8).unwrap();
@@ -3264,8 +3206,7 @@ fn transparent_background_fades_translucent_points() {
     let mut max_alpha = |enabled| {
         camera.depth_cue = crate::camera::DepthCue { enabled, start: 0.0, strength: 1.0, ..Default::default() };
         let capture = renderer.capture_begin(
-            &rs, 200, 200, camera.view(), camera.proj(1.0), false, camera.cue_uniform(),
-            camera.ao_uniform(), camera.shadow_uniform(), camera.background, camera.eye_depth_range(), &scene,
+            &rs, 200, 200, camera.view(), camera.proj(1.0), &camera, &scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         capture.read().pixels().map(|p| p[3]).max().unwrap()
@@ -3273,4 +3214,365 @@ fn transparent_background_fades_translucent_points() {
     let plain = max_alpha(false);
     let fogged = max_alpha(true);
     assert!(fogged > 0 && fogged < plain, "point alpha with fog {fogged}, without fog {plain}");
+}
+
+
+#[test]
+#[ignore = "GPU comparison of exterior coverage and overlapping parts of one representation"]
+fn silhouette_is_outside_the_visible_representation() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings {
+        ssaa: 2, shadow_res: 256, ..Default::default()
+    });
+    let atom = Atom::new().with_name("C").guess();
+    let mut scene = Scene::default();
+    scene.add(crate::data::RawMolecule::single_atom("pair", atom.clone(), Vec3::new(-0.1, 0.0, 0.2)).unwrap(),
+        &crate::settings::RepDefaults::default());
+    scene.molecules[0].add_atom(&atom, Vec3::new(0.1, 0.0, -0.2));
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::Opaque);
+    let mut camera = Camera::frame_bbox(Vec3::splat(-0.39), Vec3::splat(0.39), 0.9);
+    camera.background.kind = BgKind::Transparent;
+    camera.depth_cue.enabled = false;
+    camera.shadow.enabled = false;
+    for projection in [Projection::Orthographic, Projection::Perspective] {
+        camera.projection = projection;
+        camera.ao.enabled = projection == Projection::Perspective;
+        let mut render = |width| {
+            let rep = &mut scene.molecules[0].reps[0];
+            let mut opts = rep.material.options();
+            opts.silhouette = crate::material::Silhouette { width, color: [0; 3] };
+            rep.material = rep.material.with_options(opts);
+            let (w, h) = (144, 120);
+            let cap = renderer.capture_begin(&rs, w, h, camera.view(), camera.proj(w as f32 / h as f32), &camera, &scene);
+            renderer.prepare_raytrace(&rs, &scene, &camera, [w, h], true);
+            let traced = renderer.capture_begin_raytrace(&rs, w, h, &camera, 8).unwrap();
+            rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            [cap.read(), traced.read()]
+        };
+        let plain = render(0);
+        let thin = render(1);
+        let wide = render(3);
+        let restored = render(0);
+        for i in 0..2 {
+            assert!(plain[i] == restored[i]);
+            let ink = |img: &image::RgbaImage| img.pixels().zip(plain[i].pixels())
+                .filter(|(p, q)| q[3] == 0 && p[3] > 0 && p[0] == 0 && p[1] == 0 && p[2] == 0).count();
+            assert!(ink(&thin[i]) > 50);
+            assert!(ink(&wide[i]) > ink(&thin[i]));
+            // Fully covered pixels include the steep sides and the large depth
+            // discontinuity where the front sphere overlaps the rear sphere.
+            let changed = wide[i].pixels().zip(plain[i].pixels()).filter(|(p, q)| q[3] == 255 && p != q).count();
+            assert!(changed <= 2, "{projection:?}, renderer {i}: {changed} interior pixels changed");
+        }
+    }
+}
+
+#[test]
+#[ignore = "GPU comparison at a boundary between two different representations"]
+fn silhouette_separates_visible_representations() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings {
+        ssaa: 2, shadow_res: 256, ..Default::default()
+    });
+    let mut scene = Scene::default();
+    for (i, z) in [-0.2, 0.2].into_iter().enumerate() {
+        let atom = Atom::new().with_name("C").guess();
+        let pos = Vec3::new(z * 0.32, 0.0, z);
+        scene.add(crate::data::RawMolecule::single_atom("atom", atom, pos).unwrap(),
+            &crate::settings::RepDefaults::default());
+        populate_rep_at(&renderer, &rs, &mut scene, i, RepKind::Vdw, Material::Opaque);
+    }
+    let mut camera = Camera::frame_bbox(Vec3::splat(-0.4), Vec3::splat(0.4), 0.9);
+    camera.projection = Projection::Orthographic;
+    camera.background.kind = BgKind::Transparent;
+    camera.depth_cue.enabled = false;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    let mut render = |back, outline| {
+        scene.molecules[0].visible = back;
+        let rep = &mut scene.molecules[1].reps[0];
+        let mut opts = rep.material.options();
+        opts.silhouette = crate::material::Silhouette { width: if outline { 3 } else { 0 }, color: [0, 255, 0] };
+        rep.material = rep.material.with_options(opts);
+        let raster = renderer.capture_begin(&rs, 128, 128, camera.view(), camera.proj(1.0), &camera, &scene);
+        renderer.prepare_raytrace(&rs, &scene, &camera, [128, 128], true);
+        let trace = renderer.capture_begin_raytrace(&rs, 128, 128, &camera, 8).unwrap();
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        [raster.read(), trace.read()]
+    };
+    let front = render(false, false);
+    let plain = render(true, false);
+    let outlined = render(true, true);
+    for i in 0..2 {
+        let mut ink = 0;
+        for (x, y, p) in outlined[i].enumerate_pixels() {
+            let prev = plain[i].get_pixel(x, y);
+            // The traced edge can contain a mix of foreground and background
+            // samples. Compare the fully covered and fully uncovered regions.
+            match front[i].get_pixel(x, y)[3] {
+                255 => assert_eq!(prev, p, "outline covered foreground at {x},{y} in renderer {i}"),
+                0 if prev[3] == 255 && prev[0] > 5 && p.0 == [0, 255, 0, 255] => ink += 1,
+                _ => {}
+            }
+        }
+        assert!(ink > 20, "renderer {i}: expected a stroke on the rear surface, found {ink} pixels");
+    }
+}
+
+#[test]
+#[ignore = "requires GPU; measures red light transferred to neighboring atoms"]
+fn emission_adds_visible_glow_and_indirect_light() {
+    use crate::{geometry::RepKind, material::Material};
+    use molar::prelude::Atom;
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings {
+        ssaa: 1, shadow_res: 256, ..Default::default()
+    });
+    let atom = Atom::new().with_name("C").guess();
+    let mut scene = Scene::default();
+    let receivers = crate::data::RawMolecule::single_atom("receivers", atom.clone(), Vec3::X * 0.35).unwrap();
+    let defaults = crate::settings::RepDefaults::default();
+    scene.add(receivers, &defaults);
+    for p in [-Vec3::X, Vec3::Y, -Vec3::Y] {
+        scene.molecules[0].add_atom(&atom, p * 0.35);
+    }
+    scene.add(crate::data::RawMolecule::single_atom("source", atom.clone(), Vec3::Z * 0.24).unwrap(), &defaults);
+    scene.add(crate::data::RawMolecule::single_atom("cover", atom, Vec3::Z * 0.60).unwrap(), &defaults);
+    populate_rep_at(&renderer, &rs, &mut scene, 0, RepKind::Vdw, Material::Diffuse);
+    populate_rep_at(&renderer, &rs, &mut scene, 1, RepKind::Vdw, Material::Glossy);
+    populate_rep_at(&renderer, &rs, &mut scene, 2, RepKind::Vdw, Material::Opaque);
+    let mut camera = Camera::frame_bbox(Vec3::splat(-0.55), Vec3::splat(0.55), 0.95);
+    camera.depth_cue.enabled = false;
+    camera.ao.enabled = false;
+    camera.shadow.enabled = false;
+    let mut render = |gi, glow: f32, emission: f32, covered, background| {
+        camera.background.kind = background;
+        camera.background.color = [1.0; 4];
+        scene.molecules[2].visible = covered;
+        let mut opts = Material::Glossy.options();
+        opts.light.emission_color = [255, 0, 0];
+        opts.light.glow = glow;
+        opts.light.emission = emission;
+        scene.molecules[1].reps[0].material = Material::Glossy.with_options(opts);
+        camera.gi = gi;
+        let raster = renderer.capture_begin(&rs, 192, 192, camera.view(), camera.proj(1.0), &camera, &scene);
+        renderer.prepare_raytrace(&rs, &scene, &camera, [192, 192], true);
+        let cap = renderer.capture_begin_raytrace(&rs, 192, 192, &camera, 48).unwrap();
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        [raster.read(), cap.read()]
+    };
+    let covered = render(0.0, 0.0, 0.0, true, BgKind::Transparent);
+    let covered_lit = render(0.0, 0.0, 2.0, true, BgKind::Transparent);
+    for i in 0..2 {
+        // The cover hides the emitter from the camera, while light can
+        // travel sideways to the receivers. Bloom must not change coverage.
+        assert!(covered[i].pixels().zip(covered_lit[i].pixels()).all(|(p, q)| p[3] == q[3]));
+        assert_eq!(covered[i].get_pixel(96, 96), covered_lit[i].get_pixel(96, 96));
+        let lit = covered[i].pixels().zip(covered_lit[i].pixels()).filter(|(p, q)|
+            p[3] == 255 && q[0] > p[0].saturating_add(5) && q[1] == p[1] && q[2] == p[2]).count();
+        eprintln!("renderer {i}: {lit} receiver pixels lit by the hidden source");
+        assert!(lit > 100, "renderer {i}: hidden source failed to illuminate adjacent atoms");
+    }
+    let plain = render(0.0, 0.0, 0.0, false, BgKind::Transparent);
+    let direct = render(0.0, 0.0, 2.0, false, BgKind::Transparent);
+    let luminous = render(0.0, 2.0, 0.0, false, BgKind::Transparent);
+    let both = render(0.0, 2.0, 2.0, false, BgKind::Transparent);
+    let high = render(0.0, 8.0, 2.0, false, BgKind::Transparent);
+    for i in 0..2 {
+        assert_eq!(direct[i].get_pixel(96, 96), plain[i].get_pixel(96, 96));
+        assert_eq!(both[i].get_pixel(96, 96), luminous[i].get_pixel(96, 96));
+        assert_ne!(luminous[i].get_pixel(96, 96), plain[i].get_pixel(96, 96));
+        assert!(direct[i].pixels().zip(plain[i].pixels()).all(|(p, q)| p[3] == q[3]));
+        let glow = luminous[i].pixels().zip(plain[i].pixels()).filter(|(p,q)|
+            q[3] == 0 && p[3] > 5 && p[0] > p[1]).count();
+        assert!(glow > 40, "only {glow} halo pixels in renderer {i}");
+        let mut lit = 0;
+        for (x, y, p) in plain[i].enumerate_pixels() {
+            let d2 = (x as i32 - 96).pow(2) + (y as i32 - 96).pow(2);
+            let q = direct[i].get_pixel(x, y);
+            // The halo must never darken a receiver, even at maximum strength.
+            if d2 > 32 * 32 && p[3] == 255 {
+                let h = high[i].get_pixel(x, y);
+                assert!((0..3).all(|c| h[c] >= q[c]), "dark halo at {x},{y}: {q:?} -> {h:?}");
+            }
+            if d2 > 50 * 50 {
+                assert_eq!(luminous[i].get_pixel(x, y), p);
+                assert_eq!(both[i].get_pixel(x, y), q);
+                lit += usize::from(q[0] > p[0].saturating_add(5));
+            }
+        }
+        assert!(lit > 100, "renderer {i}: only {lit} pixels lit by emission alone");
+    }
+    let white = render(0.0, 8.0, 2.0, false, BgKind::Solid);
+    for i in 0..2 {
+        let mut halo_pixels = 0;
+        for (x, y, p) in plain[i].enumerate_pixels() {
+            if p[3] == 0 && high[i].get_pixel(x, y)[3] > 20 {
+                let rgb = white[i].get_pixel(x, y);
+                assert!(rgb.0[..3].iter().all(|&c| c >= 254), "dark rim on white at {x},{y}: {rgb:?}");
+                halo_pixels += 1;
+            }
+        }
+        assert!(halo_pixels > 40);
+    }
+    let off = render(1.0, 0.0, 0.0, false, BgKind::Transparent);
+    let on = render(1.0, 0.0, 6.0, false, BgKind::Transparent);
+    let dim = &off[1];
+    let bright = &on[1];
+    let spill = dim.enumerate_pixels().filter(|(x, y, p)| {
+        let q = bright.get_pixel(*x, *y);
+        // The projected radius is 29 pixels. A 50-pixel exclusion covers
+        // the complete bloom kernel, including its diagonal extent.
+        (*x as i32 - 96).pow(2) + (*y as i32 - 96).pow(2) > 50 * 50
+            && p[3] == 255 && q[0] > p[0].saturating_add(5) && q[1] == p[1] && q[2] == p[2]
+    }).count();
+    eprintln!("{spill} receiver pixels brightened outside the halo");
+    assert!(spill > 100, "only {spill} receiver pixels brightened");
+}
+
+#[test]
+#[ignore = "physical GPU, silhouette and emission timings with optional PNG comparisons"]
+fn silhouette_molecular_frames() {
+    use crate::{geometry::RepKind, material::Material};
+    let rs = gpu();
+    assert_ne!(rs.adapter.get_info().device_type, wgpu::DeviceType::Cpu);
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings {
+        ssaa: 2, shadow_res: 256, ..Default::default()
+    });
+    let raw = crate::data::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/2lao.pdb"))).unwrap();
+    let mut camera = Camera::frame_bbox(raw.bbox_min, raw.bbox_max, 0.9);
+    camera.background = crate::camera::Background::for_theme(false);
+    camera.depth_cue.enabled = false;
+    camera.shadow.enabled = false;
+    let mut scene = Scene::default();
+    scene.add(raw, &crate::settings::RepDefaults::default());
+    for (style, ao) in [(RepKind::Cartoon, false), (RepKind::Vdw, false), (RepKind::Vdw, true)] {
+        populate_rep(&renderer, &rs, &mut scene, style, Material::Opaque);
+        camera.ao.enabled = ao;
+        let mut opts = Material::Opaque.options();
+        opts.light.glow = 2.0;
+        let glowing = Material::Opaque.with_options(opts);
+        // Warm each mode before measuring steady-state frames. Switching
+        // glow off releases the mask and blur targets.
+        for (name, ink, material) in [("plain", false, Material::Opaque), ("ink", true, Material::Opaque),
+            ("glow", false, glowing)] {
+            let mut opts = material.options();
+            opts.silhouette.width = u32::from(ink);
+            scene.molecules[0].reps[0].material = if ink { material.with_options(opts) } else { material };
+            let mut times = Vec::new();
+            for frame in 0..25 {
+                let start = std::time::Instant::now();
+                renderer.render_scene(&rs, [480, 360], camera.view(), camera.proj(4.0 / 3.0),
+                    &camera, 0.0, &scene);
+                rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                if frame >= 4 { times.push(start.elapsed().as_secs_f64() * 1e3); }
+            }
+            times.sort_by(f64::total_cmp);
+            eprintln!("{style:?} ao={ao} {name} median = {:.3} ms", times[times.len()/2]);
+            if let Ok(dir) = std::env::var("MOLAR_VIS_AUDIT_OUTPUT") {
+                std::fs::create_dir_all(&dir).unwrap();
+                let cap = renderer.capture_begin(&rs, 480, 360, camera.view(), camera.proj(4.0 / 3.0), &camera, &scene);
+                rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                cap.read().save(format!("{dir}/{style:?}-{ao}-{name}.png")).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "GPU comparison of direct illumination on a cartoon by ball-and-stick residues"]
+fn emission_lights_cartoon_beyond_the_halo() {
+    use crate::{geometry::{self, RepKind}, material::Material, scene::Representation};
+    let rs = gpu();
+    let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings {
+        ssaa: 2, shadow_res: 256, ..Default::default()
+    });
+    let raw = crate::data::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../../tests/2lao.pdb"))).unwrap();
+    let mut scene = Scene::default();
+    scene.add(raw, &crate::settings::RepDefaults::default());
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Cartoon, Material::Opaque);
+    let mut source = Representation::new(RepKind::BallAndStick);
+    let sel = scene.select(0, "resid 117 122 126 130 135 162 180 189").unwrap();
+    let mol = &mut scene.molecules[0];
+    let bound = mol.data.bind_with_state(&sel, mol.render_state());
+    let geom = geometry::build(&bound, mol.n_atoms, &mol.bonds, &source.params, source.color_spec(),
+        Material::Opaque, None, true);
+    source.gpu = renderer.upload(&rs, &geom);
+    source.cache_geometry(geom, mol.n_atoms, true, false);
+    source.sel = Some(sel);
+    mol.reps.push(source);
+    let mut camera = Camera::frame_bbox(Vec3::new(2.1, 5.2, 0.0), Vec3::new(3.9, 7.0, 6.0), 1.0);
+    camera.depth_cue.enabled = false;
+    camera.shadow.enabled = false;
+    camera.ao.enabled = false;
+    camera.gi = 0.0;
+    camera.background.kind = BgKind::Transparent;
+    camera.distance *= 0.35;
+    camera.background.color = [0.0, 0.0, 0.0, 1.0];
+    let mut render = |cartoon, glow, emission, tint: Option<[u8; 3]>, name| {
+        camera.background.kind = if cartoon { BgKind::Solid } else { BgKind::Transparent };
+        scene.molecules[0].reps[0].visible = cartoon;
+        let mut opts = Material::Opaque.options();
+        opts.light.custom_color = tint.is_some();
+        if let Some(rgb) = tint { opts.light.emission_color = rgb; }
+        opts.light.glow = if glow { 2.0 } else { 0.0 };
+        opts.light.emission = if emission { 2.0 } else { 0.0 };
+        scene.molecules[0].reps[1].material = Material::Opaque.with_options(opts);
+        let cap = renderer.capture_begin(&rs, 512, 512, camera.view(), camera.proj(1.0), &camera, &scene);
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let image = cap.read();
+        if let Ok(dir) = std::env::var("MOLAR_VIS_AUDIT_OUTPUT") {
+            std::fs::create_dir_all(&dir).unwrap();
+            image.save(format!("{dir}/{name}.png")).unwrap();
+        }
+        image
+    };
+    let tint = Some([255, 44, 12]);
+    let source = render(false, true, false, tint, "emitters");
+    let plain = render(true, false, false, tint, "ribbon-off");
+    let glow = render(true, true, false, tint, "ribbon-glow");
+    let emission = render(true, false, true, tint, "ribbon-emission");
+    let lit = render(true, true, true, tint, "ribbon-on");
+    let element = render(true, true, true, None, "ribbon-element");
+    assert!(glow != emission);
+    for (x, y, pixel) in source.enumerate_pixels() {
+        if pixel[3] != 0 { continue; }
+        // At the edge of the blur, SSAA can round coverage down to zero
+        // while the same contribution rounds a color channel up by one.
+        for (before, after) in [(&plain, &glow), (&emission, &lit)] {
+            let p = before.get_pixel(x, y);
+            let q = after.get_pixel(x, y);
+            assert!((0..3).all(|c| (p[c]..=p[c].saturating_add(1)).contains(&q[c])),
+                "unexpected light outside the halo at {x},{y}: {p:?} -> {q:?}");
+        }
+    }
+    assert!(lit != element);
+    // Disregard every pixel touched by the emitter or its halo in isolation.
+    let changed = plain.pixels().zip(lit.pixels()).zip(source.pixels()).filter(|((p, q), s)|
+        s[3] == 0 && p[3] == 255 && q[0] > p[0].saturating_add(8) && q[1] < q[0]).count();
+    eprintln!("{changed} cartoon pixels lit outside the bloom");
+    assert!(changed > 150);
+    // Warm each mode independently, as disabling the effects releases the mask.
+    for (glow, emission) in [(false, false), (true, false), (false, true), (true, true)] {
+        let rep = &mut scene.molecules[0].reps[1];
+        let mut opts = rep.material.options();
+        opts.light.glow = if glow { 2.0 } else { 0.0 };
+        opts.light.emission = if emission { 2.0 } else { 0.0 };
+        rep.material = rep.material.with_options(opts);
+        let mut times = Vec::new();
+        for frame in 0..25 {
+            let start = std::time::Instant::now();
+            renderer.render_scene(&rs, [512, 512], camera.view(), camera.proj(1.0), &camera, 0.0, &scene);
+            rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            if frame >= 4 { times.push(start.elapsed().as_secs_f64() * 1e3); }
+        }
+        times.sort_by(f64::total_cmp);
+        eprintln!("Cartoon + ball and stick, glow={glow} emission={emission} median = {:.3} ms", times[times.len()/2]);
+    }
 }

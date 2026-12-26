@@ -325,6 +325,83 @@ mod tests {
         assert_eq!(reps[2].charge_kind, crate::color::ChargeKind::Formal);
     }
 
+    #[test]
+    fn session_and_duplicates_keep_independent_parameters_for_every_style() {
+        use crate::geometry::RepParams;
+        let mut scene = scene_2lao();
+        let rep = &mut scene.molecules[0].reps[0];
+        let mut contacts = crate::interactions::InteractionSettings::default();
+        contacts.line_width = 6.0;
+        contacts.hbond_dist = 0.41;
+        contacts.colors[0] = [22, 33, 44, 255];
+        let styles = [
+            RepParams::Vdw { scale: 1.5 },
+            RepParams::Licorice { bond_radius: 0.07, bond_color_blend: 0.2 },
+            RepParams::BallAndStick { sphere_scale: 0.45, bond_radius: 0.02,
+                bond_smoothing: 0.15, bond_color_blend: 0.85 },
+            RepParams::Lines { width: 3.0, bond_color_blend: 0.7 },
+            RepParams::Cartoon { subdivisions: 20, adaptive_detail: true, coil_radius: 0.05,
+                ribbon_width: 0.2, ribbon_thickness: 0.04, bevel_height: 0.01,
+                cutouts: true, cutout_membrane: true },
+            RepParams::Surface { probe: 0.23, quality: 4, smoothing: 3 },
+            RepParams::Interactions { settings: contacts },
+        ];
+        assert_eq!(styles.map(RepParams::kind), RepKind::ALL);
+        for params in styles {
+            rep.set_style(RepParams::for_kind(params.kind()));
+            rep.params = params;
+            rep.geom_dirty = false;
+            rep.set_style(RepParams::for_kind(params.kind()));
+            assert_eq!(rep.params, params);
+            assert!(!rep.geom_dirty);
+        }
+        let surface = styles.iter().find(|p| p.kind() == RepKind::Surface).unwrap();
+        let mut copy = rep.duplicate();
+        copy.set_style(RepParams::for_kind(RepKind::Surface));
+        assert_eq!(copy.params, *surface);
+        copy.params = RepParams::for_kind(RepKind::Surface);
+        copy.set_style(RepParams::for_kind(RepKind::Lines));
+        scene.molecules[0].reps.push(copy);
+        let json = Session::capture(&scene, ViewState::default()).to_json().unwrap();
+        let mut reps = Session::from_json(&json).unwrap().molecules[0].build_reps(RepKind::Lines);
+        for (i, rep) in reps.iter_mut().enumerate() {
+            for params in styles.into_iter().rev().chain(styles) {
+                let factory = RepParams::for_kind(params.kind());
+                rep.set_style(factory);
+                let reset = i == 1 && params.kind() == RepKind::Surface;
+                assert_eq!(rep.params, if reset { factory } else { params });
+                assert_eq!(rep.inactive_styles.len(), RepKind::ALL.len() - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn session_restores_visuals_even_when_effects_are_disabled() {
+        use crate::material::{Material, Silhouette};
+        let mut scene = scene_2lao();
+        let mol = &mut scene.molecules[0];
+        mol.reps.clear();
+        for (glow, emission) in [(true, false), (false, true), (true, true), (false, false)] {
+            let mut rep = Representation::new(RepKind::BallAndStick);
+            let mut opts = Material::Glossy.options();
+            opts.silhouette = Silhouette { width: if glow { 3 } else { 0 }, color: [64, 32, 99] };
+            opts.light.glow = if glow { 0.65 } else { 0.0 };
+            opts.light.emission = if emission { 7.25 } else { 0.0 };
+            opts.light.custom_color = glow != emission;
+            opts.light.emission_color = [204, 129, 3];
+            rep.material = Material::Glossy.with_options(opts);
+            mol.reps.push(rep);
+        }
+        let json = Session::capture(&scene, ViewState::default()).to_json().unwrap();
+        let session = Session::from_json(&json).unwrap();
+        let restored = session.molecules[0].build_reps(RepKind::Lines);
+        assert_eq!(restored.len(), 4);
+        for (saved, loaded) in scene.molecules[0].reps.iter().zip(restored) {
+            assert_eq!(loaded.material, saved.material);
+            assert_eq!(loaded.material.light_word(), saved.material.light_word());
+        }
+    }
+
     /// The global view state (camera incl. glam quaternion/vector fields)
     /// survives the JSON round-trip.
     #[test]

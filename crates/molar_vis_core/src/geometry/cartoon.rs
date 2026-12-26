@@ -21,7 +21,10 @@ use crate::secstruct::{SsClass, SsMap};
 
 /// Spline subdivisions per residue (along the backbone). Matches VMD's
 /// `BONDRES` default of 12 — enough that the tight helix loops read as smooth.
-const STEPS: usize = 12;
+pub(super) const fn default_subdivisions() -> usize { 12 }
+
+#[cfg(test)]
+const STEPS: usize = default_subdivisions();
 /// Vertices around each cross-section ring.
 const RING: usize = 12;
 /// Catmull-Rom tension VMD uses for NewCartoon (`create_modified_CR_spline_basis`
@@ -51,12 +54,7 @@ pub fn build(
     bound: &impl ParticleIterProvider,
     colorizer: &Colorizer,
     ss: &SsMap,
-    coil_radius: f32,
-    ribbon_width: f32,
-    ribbon_thickness: f32,
-    bevel_height: f32,
-    cutouts: bool,
-    cutout_membrane: bool,
+    params: &super::RepParams,
     pbox: Option<&PeriodicBox>,
 ) -> MeshData {
     // Group atoms by residue (BTreeMap keeps ascending resindex order).
@@ -111,14 +109,7 @@ pub fn build(
         })
         .collect();
 
-    let shape = Shape {
-        coil_radius,
-        ribbon_width,
-        ribbon_thickness,
-        bevel_height,
-        cutouts,
-        cutout_membrane,
-    };
+    let shape = Shape::from_params(params).expect("cartoon parameters");
     build_residues(&residues, &shape, pbox, cg, false)
 }
 
@@ -205,6 +196,8 @@ struct CachedResidue {
 }
 pub(crate) struct Cache {
     residues: Vec<CachedResidue>,
+    full_steps: usize,
+    playback_steps: usize,
     shape: Shape,
     cg: bool,
     material: crate::material::Material,
@@ -215,7 +208,8 @@ impl Cache {
         params: &super::RepParams, color: crate::color::ColorSpec,
         material: crate::material::Material, ss: Option<&SsMap>,
     ) -> Option<Self> {
-        let super::RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, cutouts, cutout_membrane } = *params else { return None; };
+        let shape = Shape::from_params(params)?;
+        let adaptive_detail = matches!(params, super::RepParams::Cartoon { adaptive_detail: true, .. });
         let ss = ss.expect("ss computed for cartoon");
         let colors = Colorizer::new(color, bound, n_atoms, Some(ss));
         let mut by_res = BTreeMap::new();
@@ -234,7 +228,21 @@ impl Cache {
         let residues = by_res.into_iter().filter_map(|(resindex, (trace, orientation, chain))| {
             trace.map(|(trace, color)| CachedResidue { trace, orientation, chain, resindex, color, class: ss.class(resindex) })
         }).collect();
-        Some(Self { residues, shape: Shape { coil_radius, ribbon_width, ribbon_thickness, bevel_height, cutouts, cutout_membrane }, cg, material })
+        let full_steps = shape.steps;
+        let playback_steps = if adaptive_detail { full_steps.div_ceil(2).max(4) } else { full_steps };
+        Some(Self { residues, full_steps, playback_steps, cg, material, shape })
+    }
+
+    /// Only the spline sampling changes. Keep the cached residues, colors and SS.
+    pub(crate) fn set_detail(&mut self, preview: bool) -> bool {
+        let steps = if preview { self.playback_steps } else { self.full_steps };
+        if steps == self.shape.steps { return false; }
+        self.shape.steps = steps;
+        true
+    }
+
+    pub(crate) fn reduced(&self) -> bool {
+        self.shape.steps != self.full_steps
     }
 
     pub(crate) fn build(&self, state: &State, dashed: bool) -> super::GeometryData {
@@ -301,6 +309,7 @@ fn is_pbc_jump(prev: Vector3f, next: Vector3f, pbox: Option<&PeriodicBox>) -> bo
 /// Cross-section dimensions per DSSP class.
 #[derive(Clone, Copy)]
 struct Shape {
+    steps: usize,
     coil_radius: f32,
     ribbon_width: f32,
     ribbon_thickness: f32,
@@ -310,6 +319,17 @@ struct Shape {
 }
 
 impl Shape {
+    fn from_params(params: &super::RepParams) -> Option<Self> {
+        let super::RepParams::Cartoon {
+            subdivisions, coil_radius, ribbon_width, ribbon_thickness,
+            bevel_height, cutouts, cutout_membrane, ..
+        } = *params else { return None; };
+        Some(Self {
+            steps: subdivisions.clamp(4, 24), coil_radius, ribbon_width, ribbon_thickness,
+            bevel_height, cutouts, cutout_membrane,
+        })
+    }
+
     /// (half-width, half-thickness) of the cross-section for a class. Helix and
     /// sheet are the same flat ribbon (VMD); coil is a circular tube.
     fn dims(&self, class: SsClass) -> (f32, f32) {
@@ -329,6 +349,7 @@ fn build_run(
     cg: bool,
     mesh: &mut MeshData,
 ) {
+    let steps = shape.steps;
     let n = run.len();
     if n < 2 {
         return;
@@ -506,11 +527,11 @@ fn build_run(
     // residue (`ring_owner`): its `resindex` lets the selection glow extract just the
     // sub-ribbon of chosen residues from this exact mesh, its trace atom is what a pick
     // on the ribbon resolves to.
-    let mut rings: Vec<Ring> = Vec::with_capacity((n - 1) * STEPS + 1);
-    let mut ring_owner: Vec<&Residue> = Vec::with_capacity((n - 1) * STEPS + 1);
+    let mut rings: Vec<Ring> = Vec::with_capacity((n - 1) * steps + 1);
+    let mut ring_owner: Vec<&Residue> = Vec::with_capacity((n - 1) * steps + 1);
     for i in 0..n - 1 {
-        for s in 0..STEPS {
-            let u = s as f32 / STEPS as f32;
+        for s in 0..steps {
+            let u = s as f32 / steps as f32;
             rings.push(sample(&ctx, i, u));
             let nearest = if u < 0.5 { i } else { i + 1 };
             ring_owner.push(&run[nearest]);
@@ -522,7 +543,7 @@ fn build_run(
     // PBC-break ends: the ribbon is fully opaque up to the box face, then the
     // ghost extension *beyond* the face (rings whose center is outside the box) is
     // **dashed** — opaque stripe rings with transparent gap rings (matching the
-    // dashed PBC bonds; no fade). `r = ring_index / STEPS` is the continuous
+    // dashed PBC bonds; no fade). `r = ring_index / steps` is the continuous
     // residue coordinate (0 … n-1); the ghost segments are `r < ext_lo` (start)
     // and `r > (n-1) - ext_hi` (end). Striping is per-ring (the finest the spline
     // sampling allows).
@@ -531,7 +552,7 @@ fn build_run(
         let b = pbox.unwrap();
         let max_r = (n - 1) as f32;
         for (idx, ring) in rings.iter_mut().enumerate() {
-            let r = idx as f32 / STEPS as f32;
+            let r = idx as f32 / steps as f32;
             let in_ghost = (ext_lo > 0 && r < ext_lo as f32)
                 || (ext_hi > 0 && r > max_r - ext_hi as f32);
             if !in_ghost {
@@ -549,7 +570,7 @@ fn build_run(
     }
 
     let windows = if shape.cutouts { ribbon_windows(&ctx, &rings, ext_lo, ext_hi) } else { Vec::new() };
-    emit_windows(&rings, &ring_owner, shape.bevel_height, &windows, shape.cutout_membrane, mesh);
+    emit_windows(&rings, &ring_owner, shape.bevel_height, &windows, shape.cutout_membrane, steps, mesh);
 }
 
 /// The `[start, end]` residue index span of the contiguous helix run containing
@@ -964,10 +985,10 @@ fn sample(c: &RunCtx, i: usize, u: f32) -> Ring {
 /// `mesh.vert_res` / `mesh.vert_atom`.
 #[cfg(test)]
 fn emit(rings: &[Ring], owner: &[&Residue], bevel_height: f32, mesh: &mut MeshData) {
-    emit_windows(rings, owner, bevel_height, &[], false, mesh);
+    emit_windows(rings, owner, bevel_height, &[], false, STEPS, mesh);
 }
 
-fn emit_windows(rings: &[Ring], owner: &[&Residue], bevel_height: f32, windows: &[RibbonWindow], membrane: bool, mesh: &mut MeshData) {
+fn emit_windows(rings: &[Ring], owner: &[&Residue], bevel_height: f32, windows: &[RibbonWindow], membrane: bool, steps: usize, mesh: &mut MeshData) {
     // Duplicate face endpoints for sharp ridge normals. Keep the same topology
     // throughout a run, including coils and transitions, for trajectory updates.
     let bevel_height = if bevel_height.is_finite() { bevel_height.max(0.0) } else { 0.0 };
@@ -976,11 +997,11 @@ fn emit_windows(rings: &[Ring], owner: &[&Residue], bevel_height: f32, windows: 
     let base = mesh.vertices.len() as u32;
     // Windows have disjoint longitudinal spans. Index them by spline strip so
     // clipping stays linear in the size of the ribbon.
-    let profiles: Vec<_> = windows.iter().map(|w| membrane.then(|| MembraneProfile::new(w, rings))).collect();
+    let profiles: Vec<_> = windows.iter().map(|w| membrane.then(|| MembraneProfile::new(w, rings, steps))).collect();
     let mut strip_windows = vec![None; rings.len() - 1];
     for (window, profile) in windows.iter().zip(&profiles) {
-        let start = (window.min[0] * STEPS as f32).floor() as usize;
-        let end = ((window.max[0] * STEPS as f32).ceil() as usize).min(strip_windows.len());
+        let start = (window.min[0] * steps as f32).floor() as usize;
+        let end = ((window.max[0] * steps as f32).ceil() as usize).min(strip_windows.len());
         for slot in strip_windows.iter_mut().take(end).skip(start) { *slot = Some((window, profile.as_ref())); }
     }
 
@@ -1044,7 +1065,7 @@ fn emit_windows(rings: &[Ring], owner: &[&Residue], bevel_height: f32, windows: 
             let d = b0 + k as u32;
             if let Some((window, profile)) = strip_windows[r] {
                 cut_window_quad(mesh, [a, b, c, d], [&rings[r], &rings[r + 1]],
-                    r, edge_ridges, k / if edge_ridges { 2 } else { 1 }, window, profile);
+                    r, steps, edge_ridges, k / if edge_ridges { 2 } else { 1 }, window, profile);
             } else {
                 mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
             }
@@ -1190,6 +1211,7 @@ fn window_pieces(boundary: &[[f32; 2]]) -> Vec<WindowPiece> {
 }
 
 fn ribbon_windows(c: &RunCtx, rings: &[Ring], ext_lo: usize, ext_hi: usize) -> Vec<RibbonWindow> {
+    let steps = c.shape.steps;
     let mut windows = Vec::new();
     let n = c.classes.len();
     for i in ext_lo..n - 1 - ext_hi {
@@ -1204,7 +1226,7 @@ fn ribbon_windows(c: &RunCtx, rings: &[Ring], ext_lo: usize, ext_hi: usize) -> V
         // so the triangle sides follow the arrow's taper. A Cα boundary must
         // not truncate the triangular outline.
         let (lo, hi) = if let Some((base, tip)) = arrow {
-            let after_barb = (base * STEPS as f32).ceil() / STEPS as f32 + 0.02;
+            let after_barb = (base * steps as f32).ceil() / steps as f32 + 0.02;
             let lo = (i as f32 + 0.22).max(after_barb);
             // Move the head–stem junction forward while retaining the apex.
             (lo + 0.10, (lo + 0.48 * (tip - lo)).min(tip - 0.25))
@@ -1213,9 +1235,9 @@ fn ribbon_windows(c: &RunCtx, rings: &[Ring], ext_lo: usize, ext_hi: usize) -> V
         };
         if hi - lo < 0.25 { continue; }
         let (first, last) = if in_arrow {
-            (i * STEPS, (i + 1) * STEPS)
+            (i * steps, (i + 1) * steps)
         } else {
-            ((lo * STEPS as f32).floor() as usize, (hi * STEPS as f32).ceil() as usize)
+            ((lo * steps as f32).floor() as usize, (hi * steps as f32).ceil() as usize)
         };
         let span = &rings[first..=last];
         if span.iter().any(|r| r.hw <= 2.0 * r.ht) { continue; }
@@ -1338,11 +1360,11 @@ struct MembraneProfile {
 }
 
 impl MembraneProfile {
-    fn new(window: &RibbonWindow, rings: &[Ring]) -> Self {
-        let start = (window.min[0] * STEPS as f32).floor() as usize;
-        let end = ((window.max[0] * STEPS as f32).ceil() as usize).min(rings.len() - 1);
+    fn new(window: &RibbonWindow, rings: &[Ring], steps: usize) -> Self {
+        let start = (window.min[0] * steps as f32).floor() as usize;
+        let end = ((window.max[0] * steps as f32).ceil() as usize).min(rings.len() - 1);
         let length: f32 = rings[start..=end].windows(2).map(|r| (r[1].center - r[0].center).norm()).sum();
-        let u_scale = (length * STEPS as f32 / (end - start).max(1) as f32).max(1e-5);
+        let u_scale = (length * steps as f32 / (end - start).max(1) as f32).max(1e-5);
         let width = window.max[1] - window.min[1];
         // Leave a broad thin center, including inside the narrower arrow stem.
         let bevel = (width * 0.22).min((window.max[0] - window.min[0]) * u_scale * 0.22).max(1e-6);
@@ -1435,7 +1457,7 @@ fn emit_membrane_polygon(mesh: &mut MeshData, poly: &[WindowVertex], source: &[W
     }
 }
 
-fn cut_window_quad(mesh: &mut MeshData, ids: [u32; 4], rings: [&Ring; 2], step: usize, ridges: bool, face: usize, window: &RibbonWindow, membrane: Option<&MembraneProfile>) {
+fn cut_window_quad(mesh: &mut MeshData, ids: [u32; 4], rings: [&Ring; 2], step: usize, steps: usize, ridges: bool, face: usize, window: &RibbonWindow, membrane: Option<&MembraneProfile>) {
     let top = if ridges { face < 5 } else { face < RING / 2 };
     let vertices: Vec<_> = ids.iter().enumerate().map(|(i, &id)| {
         let r = rings[usize::from(i >= 2)];
@@ -1451,14 +1473,14 @@ fn cut_window_quad(mesh: &mut MeshData, ids: [u32; 4], rings: [&Ring; 2], step: 
             (r.hw * c, r.ht * s)
         };
         WindowVertex {
-            uv: [(step + usize::from(i >= 2)) as f32 / STEPS as f32, x],
+            uv: [(step + usize::from(i >= 2)) as f32 / steps as f32, x],
             pos, bottom: pos - r.normal * (2.0 * y), normal: Vector3f::from(v.normal),
             color: v.color, residue: mesh.vert_res[id as usize], atom: mesh.vert_atom[id as usize],
             boundary_planes: 0,
         }
     }).collect();
     // Most quads are outside the window's bounding rectangle.
-    if step as f32 / STEPS as f32 >= window.max[0] || (step + 1) as f32 / STEPS as f32 <= window.min[0]
+    if step as f32 / steps as f32 >= window.max[0] || (step + 1) as f32 / steps as f32 <= window.min[0]
         || vertices.iter().all(|v| v.uv[1] >= window.max[1])
         || vertices.iter().all(|v| v.uv[1] <= window.min[1]) {
         mesh.indices.extend_from_slice(&[ids[0], ids[1], ids[2], ids[0], ids[2], ids[3]]);
@@ -1795,7 +1817,7 @@ mod tests {
                         mesh.vert_atom.push(42);
                     }
                     cut_window_quad(&mut mesh, ids, [&rings[0], &rings[1]],
-                        residue * STEPS + step, true, 2, &window, None);
+                        residue * STEPS + step, STEPS, true, 2, &window, None);
                 }
                 let perimeter: f32 = (0..window.boundary.len()).map(|i| {
                     let a = window.boundary[i];
@@ -1832,7 +1854,7 @@ mod tests {
                 }).collect();
                 let owners = vec![&residue; rings.len()];
                 let mut mesh = MeshData::default();
-                emit_windows(&rings, &owners, bevel, &[RibbonWindow::new(window_boundary(0.12, 0.88, 0.15))], false, &mut mesh);
+                emit_windows(&rings, &owners, bevel, &[RibbonWindow::new(window_boundary(0.12, 0.88, 0.15))], false, STEPS, &mut mesh);
                 let ray = |x, z| crate::pick::ray_mesh(&mesh,
                     rotation * Vec3::new(x, -1.0, z), rotation * Vec3::Y);
                 assert!(ray(0.0, 0.19).is_none(), "window center is open");
@@ -1872,14 +1894,14 @@ mod tests {
                 for boundary in [window_boundary(0.12, 0.88, 0.15),
                     rounded_stem_arrow_window(0.12, 0.4, 0.88, 0.072, 0.036)] {
                     let window = RibbonWindow::new(boundary);
-                    let profile = MembraneProfile::new(&window, &rings);
+                    let profile = MembraneProfile::new(&window, &rings, STEPS);
                     for &uv in &window.boundary {
                         let (depth, gradient) = profile.recess(uv);
                         assert!(depth < 1e-8 && gradient.iter().all(|v| v.abs() < 1e-3),
                             "bevel must meet original surface tangentially");
                     }
                     let mut mesh = MeshData::default();
-                    emit_windows(&rings, &vec![&residue; rings.len()], bevel, &[window], true, &mut mesh);
+                    emit_windows(&rings, &vec![&residue; rings.len()], bevel, &[window], true, STEPS, &mut mesh);
                     let height = |x, z, side: f32| {
                         let hit = crate::pick::ray_mesh(&mesh, rotation * Vec3::new(x, side, z),
                             rotation * Vec3::new(0.0, -side, 0.0)).unwrap_or_else(|| panic!(
@@ -1921,7 +1943,7 @@ mod tests {
                 o: Some(Vector3f::new(0.15, 0.0, i as f32 * 0.38)),
                 color: u32::MAX, class, chain: 'A', resindex: i, trace: i as u32,
             }).collect();
-            let mut shape = Shape { coil_radius: 0.03, ribbon_width: 0.15,
+            let mut shape = Shape { steps: STEPS, coil_radius: 0.03, ribbon_width: 0.15,
                 ribbon_thickness: 0.03, bevel_height: 0.0, cutouts: false, cutout_membrane: false };
             let solid = build_residues(&residues, &shape, None, false, false);
             shape.cutout_membrane = true;
@@ -1942,7 +1964,7 @@ mod tests {
             color: u32::MAX, class: SsClass::Sheet, chain: 'A', resindex: i, trace: i as u32,
         }).collect();
         for bevel_height in [0.0, 0.02] {
-            let shape = Shape { coil_radius: 0.03, ribbon_width: 0.15,
+            let shape = Shape { steps: STEPS, coil_radius: 0.03, ribbon_width: 0.15,
                 ribbon_thickness: 0.03, bevel_height, cutouts: true, cutout_membrane: false };
             let mesh = build_residues(&residues, &shape, None, false, false);
             let ray = |x: f32, r: f32| crate::pick::ray_mesh(&mesh, Vec3::new(x, -1.0, r * 0.38), Vec3::Y);
@@ -1998,7 +2020,7 @@ mod tests {
         assert!(start > 0 && end > start + 1);
 
         let shape = Shape {
-            coil_radius: 0.03, ribbon_width: 0.15,
+            steps: STEPS, coil_radius: 0.03, ribbon_width: 0.15,
             ribbon_thickness: 0.03, bevel_height: 0.0, cutouts: false, cutout_membrane: false,
         };
         let mut mesh = MeshData::default();
@@ -2096,7 +2118,7 @@ mod tests {
             chain: char::from_u32('A' as u32 + i as u32 / 512).unwrap(), resindex: i, trace: i as u32 * 3,
         }).collect();
         for cutouts in [false, true] {
-            let shape = Shape { coil_radius: 0.03, ribbon_width: 0.15, ribbon_thickness:0.025, bevel_height:0.015, cutouts, cutout_membrane: false };
+            let shape = Shape { steps: STEPS, coil_radius: 0.03, ribbon_width: 0.15, ribbon_thickness:0.025, bevel_height:0.015, cutouts, cutout_membrane: false };
             for cg in [false, true] {
                 let serial = build_residues(&residues, &shape, None, cg, false);
                 let parallel = build_residues(&residues, &shape, None, cg, true);
@@ -2176,6 +2198,46 @@ mod tests {
                     let cross = (vertex(triangle[1]) - a).cross(&(vertex(triangle[2]) - a));
                     assert!(cross.norm() > 1e-6);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn adaptive_sampling_matches_full_builder_with_cutouts_and_preserves_owners() {
+        use crate::geometry::{RepKind, RepParams};
+        let raw = crate::data::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"), "/../../tests/2lao.pdb"))).unwrap();
+        let mut scene = crate::scene::Scene::default();
+        scene.add(raw, &crate::settings::RepDefaults::default());
+        let mol = &scene.molecules[0];
+        let sel = mol.data.select_all();
+        let state = mol.render_state();
+        let bound = mol.data.bind_with_state(&sel, state);
+        let ss = SsMap::compute(&bound, Default::default());
+        let mut params = RepParams::for_kind(RepKind::Cartoon);
+        for value in [3, 25, -1] {
+            assert!(params.set_named("subdivisions", &value.into()).is_err());
+        }
+        let color = crate::color::ColorMethod::Element;
+        let mat = crate::material::Material::Glossy;
+        for (steps, preview) in [(4, 4), (5, 4), (11, 6), (12, 6), (24, 12)] {
+            params.set_named("subdivisions", &steps.into()).unwrap();
+            params.set_named("adaptive_detail", &true.into()).unwrap();
+            params.set_named("cutouts", &true.into()).unwrap();
+            params.set_named("cutout_membrane", &true.into()).unwrap();
+            let mut cache = Cache::new(&bound, mol.n_atoms, &params, color.into(), mat, Some(&ss)).unwrap();
+            for (playing, expected) in [(true, preview), (false, steps)] {
+                assert_eq!(cache.set_detail(playing), steps != preview);
+                assert!(!cache.set_detail(playing));
+                assert_eq!(cache.reduced(), playing && steps != preview);
+                let mut reference = params;
+                reference.set_named("subdivisions", &expected.into()).unwrap();
+                let full = super::super::build(&bound, mol.n_atoms, &mol.bonds, &reference,
+                    color.into(), mat, Some(&ss), false);
+                let sampled = cache.build(state, false);
+                assert!(!sampled.mesh.vertices.is_empty());
+                assert!(sampled.mesh.vertices.iter().all(|v| v.pos.iter().all(|x| x.is_finite())));
+                assert_mesh_equal(&sampled.mesh, &full.mesh);
             }
         }
     }

@@ -84,6 +84,28 @@ pub enum Shading {
     Velvet,
 }
 
+/// A width of zero disables the outline. Width is in output pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Silhouette {
+    pub width: u32,
+    pub color: [u8; 3],
+}
+
+/// Zero strength disables the corresponding effect. Both share a saved swatch.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct LightEffects {
+    pub glow: f32,
+    pub emission: f32,
+    pub custom_color: bool,
+    pub emission_color: [u8; 3],
+}
+
+impl Default for LightEffects {
+    fn default() -> Self {
+        Self { glow: 0.0, emission: 0.0, custom_color: true, emission_color: [255, 150, 30] }
+    }
+}
+
 /// Persisted shader coefficients, written as full records when a preset is edited.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MaterialOptions {
@@ -97,6 +119,10 @@ pub struct MaterialOptions {
     /// Strength of the soft edge shading. Retained as `hairiness` in saved settings.
     #[serde(default)]
     pub hairiness: f32,
+    #[serde(default)]
+    pub light: LightEffects,
+    #[serde(default)]
+    pub silhouette: Silhouette,
 }
 
 /// Lighting + opacity coefficients (each 0..1).
@@ -127,11 +153,52 @@ impl Material {
         if let Self::Custom { options, .. } = self { return options; }
         let p = self.params();
         MaterialOptions { ambient: p.ambient, diffuse: p.diffuse, specular: p.specular,
-            shininess: p.shininess, opacity: p.opacity, outline: p.outline, outline_width: 0.5, hairiness: p.hairiness }
+            shininess: p.shininess, opacity: p.opacity, outline: p.outline, outline_width: 0.5, hairiness: p.hairiness,
+            light: LightEffects::default(), silhouette: Silhouette::default() }
     }
     pub fn with_options(self, options: MaterialOptions) -> Self {
         let preset = Self::ALL.iter().position(|&m| m == self.preset()).unwrap_or(0) as u8;
         Self::Custom { preset, options }
+    }
+
+    /// Keep representation-specific effects when changing the base preset.
+    pub(crate) fn with_effects_from(self, source: Self) -> Self {
+        let effects = source.options();
+        if effects.light == LightEffects::default() && effects.silhouette == Silhouette::default() {
+            return self;
+        }
+        self.with_options(MaterialOptions {
+            light: effects.light,
+            silhouette: effects.silhouette, ..self.options()
+        })
+    }
+
+    pub(crate) fn outline_word(self) -> u32 {
+        let Self::Custom { options, .. } = self else { return 0 };
+        let Silhouette { width, color: [r, g, b] } = options.silhouette;
+        if width > 0 { u32::from_le_bytes([r, g, b, width.min(4) as u8]) } else { 0 }
+    }
+
+    /// High to low bytes: emission, glow, optional RGB555 tint. Rasterization
+    /// gets the emission power from the area samples and only needs the low 24 bits.
+    pub(crate) fn light_word(self) -> u32 {
+        let Self::Custom { options, .. } = self else { return 0 };
+        let light = options.light;
+        let quantize = |value: f32| {
+            if value > 0.0 { (value.clamp(0.05, 8.0) * 20.0).round() as u32 } else { 0 }
+        };
+        let glow = quantize(light.glow);
+        let emission = quantize(light.emission);
+        if glow == 0 && emission == 0 { return 0; }
+        let tint = if light.custom_color {
+            let [r, g, b] = light.emission_color.map(|c| (c as u32 * 31 + 127) / 255);
+            (1 << 15) | (b << 10) | (g << 5) | r
+        } else { 0 };
+        (emission << 24) | (glow << 16) | tint
+    }
+
+    pub(crate) fn emits(self) -> bool {
+        self.light_word() >> 24 != 0
     }
 
     pub const ALL: [Material; 14] = [
@@ -231,6 +298,12 @@ impl Material {
     pub fn pack_lighting(self) -> u32 {
         match self {
             Self::Custom { options: p, .. } => {
+                // Editing only surface effects or opacity must not requantize the lighting.
+                let preset = self.preset();
+                let factory = preset.options();
+                if (MaterialOptions { opacity: factory.opacity, light: factory.light, silhouette: factory.silhouette, ..p }) == factory {
+                    return preset.pack_lighting();
+                }
                 let q = |v: f32| (v.clamp(0.0, 1.0) * 127.0).round() as u32;
                 if self.preset() == Self::Velvet {
                     // Five shader controls in 28 bits; no geometry or extra buffers.
@@ -373,6 +446,26 @@ mod tests {
         for other in Material::ALL {
             if other == Material::Velvet { continue; }
             assert_ne!(other.with_options(options).pack_lighting(), material.pack_lighting());
+        }
+    }
+
+    #[test]
+    fn emission_preserves_material_and_opacity_across_presets_and_sessions() {
+        let mut options = Material::Glass.options();
+        options.light.glow = 1.25;
+        options.light.emission = 2.0;
+        options.light.emission_color = [255, 0, 255];
+        options.silhouette = Silhouette { width: 3, color: [12, 72, 254] };
+        let m = Material::Glass.with_options(options);
+        assert_eq!(m.light_word(), (40 << 24) | (25 << 16) | (1 << 15) | (31 << 10) | 31);
+        for preset in Material::ALL {
+            let lit = preset.with_effects_from(m);
+            assert_eq!(lit.light_word(), m.light_word());
+            assert_eq!(lit.outline_word(), u32::from_le_bytes([12, 72, 254, 3]));
+            assert_eq!(lit.preset(), preset);
+            assert_eq!(lit.pack_lighting(), preset.pack_lighting());
+            assert_eq!(lit.opacity_u8(), preset.opacity_u8());
+            assert_eq!(serde_json::from_str::<Material>(&serde_json::to_string(&lit).unwrap()).unwrap(), lit);
         }
     }
 

@@ -381,12 +381,7 @@ mod tests {
             [w, h],
             camera.view(),
             camera.proj(w as f32 / h as f32),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            &camera,
             0.0,
             &app.scene,
         );
@@ -475,12 +470,7 @@ mod tests {
             size[1],
             camera.view(),
             camera.proj(1.0),
-            camera.is_perspective(),
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            &camera,
             &app.scene,
         );
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();

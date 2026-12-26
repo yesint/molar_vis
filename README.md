@@ -37,7 +37,10 @@ Build a scene from several molecules and show different parts of each molecule
 in different representations. For example, display a protein as a cartoon, its
 binding site as sticks and the ligand as a molecular surface. Each representation
 has its own selection, style, colors and material, and can be hidden, duplicated
-or reordered independently.
+or reordered independently. Each representation remembers the settings for
+every style you use. For example, switching from Surface to Cartoon and back
+restores the probe radius, quality and smoothing. Sessions save these values
+even when another style is active.
 
 | Representation | Typical use |
 |---|---|
@@ -52,6 +55,12 @@ or reordered independently.
 Cartoons support all-atom and coarse-grained proteins. For all-atom structures,
 choose DSSP, DSSP (gmx) or the PyMOL-derived `dss` algorithm. For Martini
 proteins, the viewer assigns secondary structure from the backbone bead geometry.
+
+In **Cartoon → Style**, **Spline subdivisions** sets the number of intervals
+between backbone atoms from 4 to 24. The default is 12. **Adaptive detail**
+halves this number during trajectory playback, rounding up and using at least
+4 intervals. Pausing and exporting restore the selected detail.
+
 Enable **Ribbon cutouts** in the Cartoon settings to add rounded rectangular windows between adjacent
 backbone atoms in helices and sheets. The windows follow the ribbon orientation;
 cutouts within β-strand arrowheads have a triangular head joined to a short
@@ -160,6 +169,23 @@ Materials range from opaque and transparent to glass, metal, flat outlines and
 Molecular Nodes-style shading. Live previews help choose a material. Lighting,
 ambient occlusion, shadows, depth cueing and solid, gradient or transparent
 backgrounds can be adjusted independently, with perspective and orthographic camera options.
+
+Open the **Visuals** tab in the representation settings to adjust three
+independent effects. Each representation keeps these settings when you change
+its material preset or reload a session.
+
+- **Silhouette** draws a colored outline 1–4 pixels wide outside the visible
+  representation. Overlapping parts of the same ribbon share one outline.
+- **Glow** brightens the representation and adds a soft halo. It does not
+  turn the representation into a light source.
+- **Emission** lights nearby surfaces while preserving the source's shading.
+  Direct lighting works with global illumination off. Ray tracing also checks
+  which surfaces block the light. Increase **View → Lighting → Ray tracing →
+  Illumination** to include indirect light.
+
+Set any of the three sliders to zero to disable that effect. **Custom color**
+sets a shared tint for Glow and Emission. Clear it to use the representation's
+colors. The desktop and WebGPU viewers support all three effects.
 
 Press **R** in the viewport to ray-trace the current view on a compute-capable
 desktop or WebGPU backend. Ray tracing refines the image progressively and

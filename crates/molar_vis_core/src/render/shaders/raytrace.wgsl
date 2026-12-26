@@ -34,7 +34,7 @@ struct RtUniform {
     shadow_v: vec4<f32>,
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
-    depth_range: vec4<f32>,
+    depth_range: vec4<f32>, // near, far, direct emission fraction, active representation count
     eye: vec4<f32>,             // xyz eye world, w = perspective flag
     light_dir: vec4<f32>,       // xyz world dir toward the key light (shadow ray)
     ao: vec4<f32>,              // radius (nm), bias, strength, enabled
@@ -670,6 +670,16 @@ fn shade_gi(first: Surf, persp: bool, light: vec3<f32>, max_bounces: u32, seed: 
     var s = first;
     var bounce = 0u;
     loop {
+        if (bounce > 0u && U.depth_range.w > 0.0) {
+            let index = owner_of(s.prim);
+            if (index != 0u) {
+                let light_word = owners[index - 1u].w;
+                if (emission_strength(light_word) > 0.0) {
+                    let light_out = emission_tint(s.base, light_word) * emission_strength(light_word);
+                    radiance += throughput * light_out * s.opacity;
+                }
+            }
+        }
         let ndotl = max(dot(s.nrm, light), 0.0);
         let shadow_vis = shadow_at(s, light, vec2<f32>(rand(seed), rand(seed)));
         radiance = radiance + throughput * s.base * (s.mat.y * ndotl * shadow_vis);
@@ -710,6 +720,69 @@ fn shade_surface(s: Surf, rd: vec3<f32>, persp: bool, light: vec3<f32>, axis: ve
         return mix(tier1, apply_fog(aces(gi), s.p, axis), U.bg.w);
     }
     return tier1;
+}
+
+// Each representation occupies contiguous ranges in the primitive arrays.
+// Search by primitive type only for visible masks and secondary emission hits.
+@group(0) @binding(10) var<storage, read> owners: array<vec4<u32>>;
+fn owner_of(prim: u32) -> u32 {
+    let kind = prim >> 30u;
+    let id = prim & IDX_MASK;
+    var lo = 0u;
+    var hi = u32(U.depth_range.w);
+    loop {
+        if (lo >= hi) { break; }
+        let mid = (lo + hi) / 2u;
+        if (owners[mid][kind] <= id) { lo = mid + 1u; }
+        else { hi = mid; }
+    }
+    return select(0u, lo + 1u, lo < u32(U.depth_range.w));
+}
+
+// One center ray per pixel, tiled independently of progressive sampling.
+@group(1) @binding(0) var mask_out: texture_storage_2d<rg32uint, write>;
+@compute @workgroup_size(8, 8, 1)
+fn cs_surface_mask(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let p = U.accum.zw + gid.xy;
+    if (any(p >= U.dims.xy)) { return; }
+    let uv = (vec2<f32>(p) + 0.5) / vec2<f32>(U.dims.xy);
+    var ro: vec3<f32>;
+    var rd: vec3<f32>;
+    camera_ray(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), &ro, &rd);
+    let hit = camera_hit(ro, rd, false);
+    var mask = vec2<u32>(0u);
+    if (hit.prim != 0xffffffffu) {
+        let owner = owner_of(hit.prim);
+        if (owner > 0u) {
+            let s = surface_at(hit, ro, rd, U.eye.w > 0.5);
+            let clip = U.proj * (U.view * vec4<f32>(s.p, 1.0));
+            if (s.opacity > 0.0 && !is_glowing_path(s.mat_raw)) {
+                let base = vec4<f32>(s.base, s.opacity);
+                let word = owners[owner - 1u].w;
+                mask = surface_mask(owner, clip.z / clip.w, base, word);
+                // GI already collects emitted radiance at secondary hits. Use
+                // the direct estimate only for the remaining share of the image.
+                if (word == 0u && U.depth_range.z > 0.0 && s.mat.y > 0.0) {
+                    var flux = vec3<f32>(0.0);
+                    for (var i = 0u; i < u32(sources.count.x); i++) {
+                        let light = sources.lights[i];
+                        let delta = light.center_radius.xyz - s.p;
+                        let contribution = incident(light, delta, s.nrm);
+                        if (all(contribution < vec3<f32>(0.0005))) { continue; }
+                        let distance = length(delta);
+                        let reach = distance - light.center_radius.w - 0.002;
+                        if (reach > 0.0 && any_hit(s.ray_p + s.nrm * 0.001, delta / distance,
+                            reach, true, s.prim)) { continue; }
+                        flux += contribution;
+                    }
+                    let eye_z = (U.view * vec4<f32>(s.p, 1.0)).z;
+                    let weight = U.depth_range.z * (1.0 - depth_cue_amount(-eye_z, U.cue));
+                    mask.y = reflected(base, s.mat.y, flux, weight);
+                }
+            }
+        }
+    }
+    textureStore(mask_out, vec2<i32>(p), vec4<u32>(mask, 0u, 0u));
 }
 
 @compute @workgroup_size(8, 8, 1)

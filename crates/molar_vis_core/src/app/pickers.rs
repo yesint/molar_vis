@@ -148,9 +148,7 @@ pub(super) fn style_picker(ui: &mut egui::Ui, rep: &mut Representation, defaults
                     // The label stays with the copy that still draws the original selection.
                     rep.label = None;
                 }
-                rep.kind = kind;
-                rep.params = defaults.style_params(kind);
-                rep.geom_dirty = true;
+                rep.set_style(defaults.style_params(kind));
                 // Interactions needs its Partner picker + Settings button visible, so
                 // auto-expand the rep's params panel when it's chosen.
                 if kind == RepKind::Interactions {
@@ -693,7 +691,7 @@ pub(super) fn material_cell(ui: &mut egui::Ui, material: Material, selected: boo
 pub(super) fn material_picker(ui: &mut egui::Ui, rep: &mut Representation, defaults: &RepDefaults) {
     let mut selected = rep.material;
     if material_selector(ui, &mut selected, defaults) {
-        rep.set_material(defaults.material_for(selected));
+        rep.set_material(defaults.material_for(selected).with_effects_from(rep.material));
     }
 }
 

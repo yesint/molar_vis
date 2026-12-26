@@ -152,6 +152,73 @@ fn glowing_path_color(base: vec3<f32>, r2: f32, opacity: f32, background: vec3<f
     return vec4<f32>(color, opacity * (core_alpha + halo_alpha));
 }
 
+// Both effects use the same tint. Only secondary rays need the high byte
+// with emission strength. The raster pass gets emitted power from sources.
+fn emission_tint(base: vec3<f32>, word: u32) -> vec3<f32> {
+    if ((word & 32768u) == 0u) { return base; }
+    return vec3<f32>(f32(word & 31u), f32((word >> 5u) & 31u), f32((word >> 10u) & 31u)) / 31.0;
+}
+
+fn emission_strength(word: u32) -> f32 {
+    return f32(word >> 24u) * 0.05;
+}
+
+// Store owner and depth separately from the light. Equal owners never
+// outline one another, even when two parts of a ribbon overlap.
+fn surface_mask(owner: u32, depth: f32, base: vec4<f32>, light: u32) -> vec2<u32> {
+    let z = u32(round(clamp(depth, 0.0, 1.0) * 65535.0));
+    var source = 0u;
+    let glow = f32((light >> 16u) & 255u) * 0.05;
+    if (glow > 0.0) {
+        let rgb = emission_tint(base.rgb, light);
+        source = pack4x8unorm(vec4<f32>(rgb, max(1.0 / 255.0, base.a * glow / 8.0)));
+    }
+    return vec2<u32>((owner << 16u) | z, source);
+}
+
+// Each sample represents an area of the emitting geometry. Positions are in
+// eye space for rasterization and world space for ray tracing, both in nm.
+struct Emitter {
+    center_radius: vec4<f32>,
+    power: vec4<f32>,
+};
+struct Sources {
+    count: vec4<f32>,
+    lights: array<Emitter, 64>,
+};
+@group(0) @binding(11) var<uniform> sources: Sources;
+
+fn incident(light: Emitter, delta: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let r = light.center_radius.w;
+    let d2 = max(dot(delta, delta), 1e-8);
+    // Soften the terminator over the angular extent of the source. Clamp
+    // distance within a source and taper its distant tail smoothly.
+    let cosine = clamp((dot(normal, delta) + 0.25 * r) * inverseSqrt(d2), 0.0, 1.0);
+    let range = max(1.4, 6.0 * r);
+    let fade = max(0.0, 1.0 - d2 / (range * range));
+    return light.power.rgb * (cosine * fade * fade / max(d2, r * r));
+}
+
+// The low three bytes of a non-emitter store reflected light. Its zero
+// intensity byte keeps reflected light out of the bloom source texture.
+fn reflected(base: vec4<f32>, diffuse: f32, flux: vec3<f32>, weight: f32) -> u32 {
+    let lift = 1.0 - exp(-3.0 * flux * diffuse);
+    return pack4x8unorm(vec4<f32>(lift * base.rgb * base.a * weight, 0.0));
+}
+
+fn lit_mask(info: vec4<f32>, depth: f32, base: vec4<f32>, mat: u32,
+            p: vec3<f32>, normal: vec3<f32>, cue: vec4<f32>) -> vec2<u32> {
+    var mask = surface_mask(u32(info.z), depth, base, u32(info.w));
+    if (info.w != 0.0 || sources.count.x == 0.0) { return mask; }
+    var flux = vec3<f32>(0.0);
+    for (var i = 0u; i < u32(sources.count.x); i++) {
+        let light = sources.lights[i];
+        flux += incident(light, light.center_radius.xyz - p, normal);
+    }
+    mask.y = reflected(base, unpack_material(mat).y, flux, 1.0 - depth_cue_amount(-p.z, cue));
+    return mask;
+}
+
 // Edited presets use a four-bit shader tag and 28 coefficient bits.
 // Velvet uses 5/5/6/6/6 bits for ambient/diffuse/sheen/roughness/fuzz.
 // Factory words retain their original encoding and exact appearance.

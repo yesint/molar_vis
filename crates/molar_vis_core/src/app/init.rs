@@ -851,12 +851,7 @@ impl App {
                         h,
                         view,
                         proj,
-                        app.camera.is_perspective(),
-                        app.camera.cue_uniform(),
-                        app.camera.ao_uniform(),
-                        app.camera.shadow_uniform(),
-                        app.camera.background,
-                        app.camera.eye_depth_range(),
+                        &app.camera,
                         &app.scene,
                     );
                     if let Err(error) = rs.device.poll(wgpu::PollType::wait_indefinitely()) {

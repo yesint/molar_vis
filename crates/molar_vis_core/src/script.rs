@@ -56,16 +56,14 @@ pub fn apply_scene_command(
                 .ok_or_else(|| format!("unknown style '{kind}'"))?;
             let (mi, ri) = resolve_rep(scene, mol, rep)?;
             let r = &mut scene.molecules[mi].reps[ri];
-            r.kind = k;
-            r.params = crate::geometry::RepParams::for_kind(k);
-            r.geom_dirty = true;
+            r.set_style(rep_defaults.style_params(k));
             Ok(())
         }
         Command::Material { mol, rep, name } => {
             let mat = parse_material(&name).ok_or_else(|| format!("unknown material '{name}'"))?;
             let (mi, ri) = resolve_rep(scene, mol, rep)?;
             let r = &mut scene.molecules[mi].reps[ri];
-            r.set_material(mat);
+            r.set_material(mat.with_effects_from(r.material));
             Ok(())
         }
         Command::AddRep { mol } => {
@@ -164,6 +162,27 @@ mod tests {
         scene.add(raw, &crate::settings::RepDefaults::default());
         scene.selected_mol = Some(0);
         scene
+    }
+
+    #[test]
+    fn style_commands_use_defaults_once_and_remember_edits() {
+        use crate::geometry::RepParams;
+        let mut scene = load_scene();
+        let mut camera = crate::camera::Camera::default();
+        let mut defaults = crate::settings::RepDefaults::default();
+        defaults.surface_quality = 1;
+        let mut switch = |scene: &mut crate::scene::Scene, name: &str| {
+            apply_scene_command(scene, &mut camera, &defaults, Command::Style {
+                mol: 0, rep: RepRef::Index(0), kind: name.into(),
+            }).unwrap();
+            scene.molecules[0].reps[0].params
+        };
+        assert!(matches!(switch(&mut scene, "surface"), RepParams::Surface { quality: 1, .. }));
+        let surface = RepParams::Surface { probe: 0.22, quality: 4, smoothing: 3 };
+        scene.molecules[0].reps[0].params = surface;
+        switch(&mut scene, "cartoon");
+        assert_eq!(switch(&mut scene, "surface"), surface);
+        assert_eq!(switch(&mut scene, "surface"), surface);
     }
 
     /// Commands mutate the rep + set the right dirty flag; `AddRep` + a `Last`-targeted

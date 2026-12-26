@@ -11,6 +11,7 @@ and release channel. Enabling it can make these additional features available:
 | --- | --- | --- |
 | Ambient occlusion in the interactive view (SSAO) | Available | Unavailable |
 | Cast shadows in the interactive view | Available | Unavailable |
+| Colored silhouettes, direct emission lighting and glow | Available | Unavailable |
 | Viewport ray tracing, including ray-traced AO, soft shadows and optional global illumination | Available on supported devices | Unavailable |
 
 ## Enable WebGPU

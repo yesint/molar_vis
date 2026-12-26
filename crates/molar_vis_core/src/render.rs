@@ -18,6 +18,7 @@ pub(crate) mod bond_profile;
 mod camera_uniform;
 mod cylinder;
 mod envelope;
+mod emitters;
 mod label_masks;
 mod capture_labels;
 use capture_labels::{CaptureLabels, CaptureLabelPool};
@@ -27,6 +28,7 @@ mod point;
 mod raytrace;
 mod sphere;
 mod ssao;
+mod surface_effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod unobstructed;
 
@@ -648,6 +650,7 @@ pub struct RepGpu {
     points: Option<DrawBuffer>,
     mesh: Option<MeshBuffers>,     // indexed triangles (cartoon)
     envelope: Option<envelope::Gpu>,
+    emitters: std::sync::OnceLock<emitters::Samples>,
 }
 
 impl RepGpu {
@@ -942,6 +945,9 @@ pub struct SceneRenderer {
     /// `None` when the device can't support the SSAO pass (WebGL2 — sampling the
     /// depth texture isn't reliable there); the pass is then skipped.
     ssao_pipeline: Option<wgpu::RenderPipeline>,
+    depth_outline: Option<surface_effects::DepthOutline>,
+    mask_pipelines: Option<surface_effects::RasterMask>,
+    overlay: Option<surface_effects::Overlay>,
     ssao_bind_group: wgpu::BindGroup,
     /// Depth-only shadow map sampled by the deferred AO/shadow pass.
     shadow_depth_view: wgpu::TextureView,
@@ -1375,6 +1381,9 @@ impl SceneRenderer {
             ssao_bgl,
             ssao_buf,
             ssao_pipeline,
+            depth_outline: None,
+            mask_pipelines: None,
+            overlay: None,
             ssao_bind_group,
             shadow_depth_view,
             shadow_sampler,
@@ -1627,6 +1636,7 @@ impl SceneRenderer {
         let _timing = crate::performance::span("geometry-upload");
         let device = &rs.device;
         RepGpu {
+            emitters: Default::default(),
             spheres: upload_buf(device, &geom.spheres, "spheres"),
             cylinders: upload_buf(device, &geom.cylinders, "cylinders"),
             lines: upload_buf(device, &geom.lines, "lines"),
@@ -1649,6 +1659,7 @@ impl SceneRenderer {
     /// allocates replacement buffers, and empty geometry releases them.
     pub fn update(&self, rs: &RenderState, gpu: &mut RepGpu, geom: &GeometryData) {
         let _timing = crate::performance::span("geometry-update");
+        gpu.emitters.take();
         let (device, queue) = (&rs.device, &rs.queue);
         update_buf(device, queue, &mut gpu.spheres, &geom.spheres, "spheres");
         update_buf(device, queue, &mut gpu.cylinders, &geom.cylinders, "cylinders");
@@ -1666,14 +1677,17 @@ impl SceneRenderer {
     }
 
     /// Return whether deferred effects run and whether the opaque pass needs normals.
-    fn effect_targets(&self, scene: &Scene, ao: [f32; 4], shadow: [f32; 4], fog_fade: bool) -> (bool, bool) {
+    fn effect_targets(&self, scene: &Scene, camera: &crate::camera::Camera) -> (bool, bool) {
+        let fog_fade = fog_fade(camera.background, camera.cue_uniform());
+        let (ao, shadow) = (camera.ao_uniform(), camera.shadow_uniform());
         let material_ao = scene.molecules.iter().any(|mol| mol.visible && (
             mol.reps.iter().any(|rep| rep.visible && rep.material.preset() == crate::material::Material::MolecularNodes)
             || mol.meshes.iter().any(|m| m.state.visible && m.state.material.preset() == crate::material::Material::MolecularNodes)
         ));
         // Enabled global AO at zero strength suppresses intrinsic material AO.
-        let effects = self.ssao_pipeline.is_some()
-            && (fog_fade || (ao[3] > 0.5 && ao[2] > 0.0) || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao));
+        let lighting = (ao[3] > 0.5 && ao[2] > 0.0)
+            || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao);
+        let effects = self.ssao_pipeline.is_some() && (fog_fade || lighting);
         // On the measured late-depth path, removing an analytic impostor's
         // second output can slow its fragment shader. Keep that path unchanged;
         // mesh-only scenes and early-depth impostors can omit the unused target.
@@ -1695,15 +1709,11 @@ impl SceneRenderer {
         size_px: [u32; 2],
         view: Mat4,
         proj: Mat4,
-        perspective: bool,
-        cue: [f32; 4],
-        ao: [f32; 4],
-        shadow: [f32; 4],
-        background: crate::camera::Background,
-        depth_range: [f32; 2],
+        camera: &crate::camera::Camera,
         glow_pulse: f32,
         scene: &Scene,
     ) -> TextureId {
+        let (ao, shadow) = (camera.ao_uniform(), camera.shadow_uniform());
         // Render into SSAA× targets (clamped to the device's max texture size),
         // then let egui's linear filter downsample to the (1×) image rect.
         let max_dim = rs.device.limits().max_texture_dimension_2d;
@@ -1732,7 +1742,7 @@ impl SceneRenderer {
         if render_size != self.targets.size {
             self.targets = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
                 render_size, self.oit_enabled && has_transparent_geometry(scene),
-                self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
+                self.effect_targets(scene, camera).1);
             // The SSAO bind group references the (new) depth view → recreate it.
             self.ssao_bind_group = make_ssao_bind_group(
                 &rs.device,
@@ -1752,8 +1762,7 @@ impl SceneRenderer {
         }
 
         self.render_core(
-            rs, size_px, render_size, view, proj, perspective, cue, ao, shadow, background,
-            depth_range, glow_pulse, scene, self.label_masks.requested(),
+            rs, size_px, render_size, view, proj, camera, glow_pulse, scene, self.label_masks.requested(),
         );
         self.egui_texture
     }
@@ -1771,16 +1780,14 @@ impl SceneRenderer {
         render_size: [u32; 2],
         view: Mat4,
         proj: Mat4,
-        perspective: bool,
-        cue: [f32; 4],
-        ao: [f32; 4],
-        shadow: [f32; 4],
-        background: crate::camera::Background,
-        depth_range: [f32; 2],
+        camera: &crate::camera::Camera,
         glow_pulse: f32,
         scene: &Scene,
         capture_label_masks: bool,
     ) {
+        let perspective = camera.is_perspective();
+        let (ao, shadow) = (camera.ao_uniform(), camera.shadow_uniform());
+        let (cue, background, depth_range) = (camera.cue_uniform(), camera.background, camera.eye_depth_range());
         let clear = background.clear_color();
 
         // Build the camera entries. Entry 0 = the base camera; periodic images add
@@ -1844,6 +1851,10 @@ impl SceneRenderer {
         // shadow key so the cached shadow map remains reusable while paths animate.
         for camera in &mut cameras { camera.path_animation = self.path_animation; }
 
+        let has_transparent = has_transparent_geometry(scene);
+        let fx = if self.oit_enabled { surface_effects::effects(scene, has_transparent) } else { Default::default() };
+        let mask_draws = fx.mask.then(|| surface_effects::draws(scene, &images, &mut cameras));
+
         // Grow the dynamic camera buffer if needed, then upload all entries
         // (each padded to CAMERA_STRIDE so dynamic offsets stay aligned).
         if cameras.len() as u32 > self.camera_capacity {
@@ -1867,14 +1878,13 @@ impl SceneRenderer {
         // visible (idle scenes pay nothing for the transparency machinery). When the
         // device can't do OIT (WebGL2), transparent reps are drawn in the opaque pass
         // with plain alpha blending instead, so the dedicated OIT pass never runs.
-        let has_transparent = has_transparent_geometry(scene);
         let use_oit = has_transparent && self.oit_enabled;
         // Retain full-size targets after first use, and release them on resize.
         // Opaque-only targets keep minimal valid textures for the unused bindings.
         if use_oit { self.targets.ensure_oit(&rs.device, &self.oit_bgl); }
 
         let fade = fog_fade(background, cue);
-        let (effects, normals) = self.effect_targets(scene, ao, shadow, fade);
+        let (effects, normals) = self.effect_targets(scene, camera);
         if normals && self.targets.ensure_normal(&rs.device) {
             self.ssao_bind_group = make_ssao_bind_group(&rs.device, &self.ssao_bgl,
                 &self.targets.depth_view, &self.targets.normal_view, &self.ssao_buf,
@@ -1971,15 +1981,8 @@ impl SceneRenderer {
             }
         }
 
-        // Pass 1.5 — SSAO + cast shadows: read the opaque depth and multiply-blend a
-        // darkening factor (ambient occlusion × cast-shadow term) onto the opaque
-        // color, before transparent geometry is composited over it. Over a transparent
-        // background with fog on, it also fades the opaque coverage (`fog_fade`). Skipped
-        // when none of these apply and no material supplies intrinsic AO.
-        // AO with strength 0 (when disabled) is a no-op
-        // so the pass can run for shadows alone.
-        if effects {
-            if let Some(ssao_pipeline) = &self.ssao_pipeline {
+        // Pass 1.5 — Deferred AO, cast shadows and fog coverage.
+        if let Some(ssao_pipeline) = self.ssao_pipeline.as_ref().filter(|_| effects) {
             let ao_eff = if ao[3] > 0.5 { ao } else { [ao[0], ao[1], 0.0, ao[3]] };
             let su = SsaoUniform::new(
                 proj,
@@ -2012,7 +2015,6 @@ impl SceneRenderer {
             pass.set_pipeline(ssao_pipeline);
             pass.set_bind_group(0, &self.ssao_bind_group, &[]);
             pass.draw(0..3, 0..1);
-            }
         }
 
         // Pass 2 — transparent geometry into the weighted-blended OIT targets
@@ -2078,6 +2080,17 @@ impl SceneRenderer {
                 pass.set_pipeline(&self.composite_pipeline);
                 pass.set_bind_group(0, &self.targets.oit_bind_group, &[]);
                 pass.draw(0..3, 0..1);
+            }
+        }
+
+        let scale = (render_size[1] as f32 / size_px[1].max(1) as f32).round().max(1.0) as u32;
+        if let Some(draws) = mask_draws {
+            self.surface_effects(rs, &mut encoder, &draws, view, scale, fx, background.is_transparent());
+        } else {
+            self.overlay = None;
+            if fx.depth_outline != 0 {
+                self.depth_outline.get_or_insert_with(|| surface_effects::DepthOutline::new(&rs.device, self.color_format))
+                    .draw(rs, &mut encoder, &self.targets.depth_view, &self.targets.color_view, fx.depth_outline, scale);
             }
         }
 
@@ -2176,19 +2189,13 @@ impl SceneRenderer {
         out_h: u32,
         view: Mat4,
         proj: Mat4,
-        perspective: bool,
-        cue: [f32; 4],
-        ao: [f32; 4],
-        shadow: [f32; 4],
-        background: crate::camera::Background,
-        depth_range: [f32; 2],
+        camera: &crate::camera::Camera,
         scene: &Scene,
     ) -> CaptureReadback {
         let out = [out_w, out_h];
         let mut labels = CaptureLabels::snapshot(self.capture_label_pool.as_ref(), scene, proj * view, out);
         if let Some(l) = &mut labels { l.masks().prepare(scene, true); }
-        let target = self.capture_raster_target(rs, out_w, out_h, view, proj, perspective, cue, ao,
-            shadow, background, depth_range, scene, &mut labels);
+        let target = self.capture_raster_target(rs, out_w, out_h, view, proj, camera, scene, &mut labels);
         let mut capture = self.begin_readback(rs, &target.color_tex, target.size, out);
         capture.labels = labels;
         capture
@@ -2209,12 +2216,7 @@ impl SceneRenderer {
         out_h: u32,
         view: Mat4,
         proj: Mat4,
-        perspective: bool,
-        cue: [f32; 4],
-        ao: [f32; 4],
-        shadow: [f32; 4],
-        background: crate::camera::Background,
-        depth_range: [f32; 2],
+        camera: &crate::camera::Camera,
         scene: &Scene,
         labels: &mut Option<CaptureLabels>,
     ) -> Targets {
@@ -2228,7 +2230,7 @@ impl SceneRenderer {
         // for the live targets, render without the selection pulse, then restore the viewport.
         let temp = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
             render_size, self.oit_enabled && has_transparent_geometry(scene),
-            self.effect_targets(scene, ao, shadow, fog_fade(background, cue)).1);
+            self.effect_targets(scene, camera).1);
         let temp_ssao = make_ssao_bind_group(
             &rs.device,
             &self.ssao_bgl,
@@ -2253,12 +2255,7 @@ impl SceneRenderer {
             render_size,
             view,
             proj,
-            perspective,
-            cue,
-            ao,
-            shadow,
-            background,
-            depth_range,
+            camera,
             0.0,
             scene,
             masks.is_some(),
@@ -2276,9 +2273,7 @@ impl SceneRenderer {
         let proj = camera.proj(out[0] as f32 / out[1] as f32);
         let mut labels = CaptureLabels::snapshot(self.capture_label_pool.as_ref(), scene, proj * view, out);
         if labels.as_mut().is_some_and(|l| l.masks().prepare(scene, true)) {
-            self.capture_raster_target(rs, out[0], out[1], view, proj, camera.is_perspective(),
-                camera.cue_uniform(), camera.ao_uniform(), camera.shadow_uniform(), camera.background,
-                camera.eye_depth_range(), scene, &mut labels);
+            self.capture_raster_target(rs, out[0], out[1], view, proj, camera, scene, &mut labels);
         }
         labels
     }
@@ -2461,7 +2456,8 @@ impl SceneRenderer {
             shadow_v: [shadow_v.x, shadow_v.y, shadow_v.z, 0.0],
             bg_top: if camera.background.is_gradient() { camera.background.top } else { bg },
             bg_bottom: if camera.background.is_gradient() { camera.background.bottom } else { bg },
-            depth_range: [camera.eye_depth_range()[0], camera.eye_depth_range()[1], 0.0, 0.0],
+            depth_range: [camera.eye_depth_range()[0], camera.eye_depth_range()[1],
+                0.0, 0.0],
             eye: [eye.x, eye.y, eye.z, persp],
             light_dir: [light.x, light.y, light.z, 0.0],
             ao: camera.ao_uniform(),

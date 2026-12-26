@@ -130,9 +130,21 @@ pub struct RtScene {
     /// Per-leaf primitive references: `(type << 30) | local_index`, partitioned so each
     /// leaf owns a contiguous slice.
     pub prim_indices: Vec<u32>,
+    // Exclusive upper bound of each primitive range, then the packed emission, glow and tint.
+    owners: Vec<[u32; 4]>,
+    outlines: Vec<u32>,
+    lights: super::emitters::Samples,
 }
 
 impl RtScene {
+    fn end_owner(&mut self, light: u32, outline: u32) {
+        let limits = [self.spheres.len() as u32, self.cylinders.len() as u32, self.triangles.len() as u32, light];
+        if self.owners.last().is_none_or(|last| last[..3] != limits[..3]) {
+            self.owners.push(limits);
+            self.outlines.push(outline);
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn from_test_mesh(mesh: &crate::geometry::MeshData, kind: crate::geometry::RepKind) -> Self {
         Self::from_test_mesh_and_spheres(mesh, kind, &[])
@@ -300,6 +312,10 @@ impl RtScene {
                 // contact line — the one thing a docking picture is *about*.
                 if matches!(rep.params, crate::geometry::RepParams::Interactions { .. }) {
                     let geom = crate::app::build::build_interactions(scene, mi, ri);
+                    if !rep.params.has_glowing_path() && rep.material.emits() {
+                        let samples = super::emitters::Samples::from_geometry(geom.as_ref());
+                        for &offset in &offsets { self.lights.append(&samples, rep.material, offset); }
+                    }
                     for &off in &offsets {
                         for seg in geom.lines.chunks_exact(2) {
                             let (v0, v1) =
@@ -335,6 +351,8 @@ impl RtScene {
                             });
                         }
                     }
+                    if rep.params.has_glowing_path() { self.end_owner(0, 0); }
+                    else { self.end_owner(rep.material.light_word(), rep.material.outline_word()); }
                     continue;
                 }
                 let Some(sel) = rep.sel.as_ref() else { continue };
@@ -362,6 +380,10 @@ impl RtScene {
                     fresh.as_ref()
                 };
 
+                if rep.material.emits() {
+                    let samples = super::emitters::Samples::from_geometry(crate::geometry::GeometryRef { ..geom });
+                    for &offset in &offsets { self.lights.append(&samples, rep.material, offset); }
+                }
                 let has_envelope = super::envelope::needed_primitives(geom.spheres, geom.cylinders);
                 for &off in &offsets {
                     let envelope_group = if has_envelope {
@@ -453,9 +475,14 @@ impl RtScene {
                         });
                     }
                 }
+                self.end_owner(rep.material.light_word(), rep.material.outline_word());
             }
             for mesh in mol.meshes.iter().filter(|m| m.state.visible) {
                 let geom = mesh.draw_geometry();
+                if mesh.state.material.emits() {
+                    let samples = super::emitters::Samples::from_geometry(geom.as_ref());
+                    self.lights.append(&samples, mesh.state.material, Vec3::ZERO);
+                }
                 for point in &geom.points {
                     let sphere = point_sphere(point, Vec3::ZERO, view);
                     aabbs.push(sphere_aabb(&sphere));
@@ -482,6 +509,7 @@ impl RtScene {
                     tags.push(tag(TAG_TRIANGLE, self.triangles.len()));
                     self.triangles.push(GpuTriangle { i: [i0, i1, i2, u32::from(mesh.closed)] });
                 }
+                self.end_owner(mesh.state.material.light_word(), mesh.state.material.outline_word());
             }
             // Periodic-box wireframe: the molecule-level box (central) iff `mol.show_box`,
             // plus a replica at each image cell of any visible rep with `periodic.show_box`
@@ -520,6 +548,7 @@ impl RtScene {
                     }
                 }
             }
+            self.end_owner(0, 0);
         }
     }
 }
@@ -951,6 +980,7 @@ pub struct RtUniform {
     pub shadow_v: [f32; 4],
     pub bg_top: [f32; 4],
     pub bg_bottom: [f32; 4],
+    /// Near, far, direct emission fraction, active owner count.
     pub depth_range: [f32; 4],
     /// xyz = eye world pos; w = perspective flag (1 persp / 0 ortho).
     pub eye: [f32; 4],
@@ -1001,7 +1031,7 @@ struct PreparedMolecule {
     id: crate::scene::MolId,
     show_box: bool,
     box_matrix: Option<[u32; 9]>,
-    reps: Vec<(usize, u64, crate::scene::PeriodicParams)>,
+    reps: Vec<(usize, u64, crate::scene::PeriodicParams, u32, u32)>,
     meshes: Vec<(usize, u64)>,
 }
 impl PreparedKey {
@@ -1022,7 +1052,7 @@ impl PreparedKey {
                 rep.cached_geometry(dashed)?;
                 view_dependent |= rep.geometry_view_dependent
                     || (box_matrix.is_some() && rep.periodic.show_box);
-                reps.push((index, rep.geometry_revision, rep.periodic));
+                reps.push((index, rep.geometry_revision, rep.periodic, rep.material.light_word(), rep.material.outline_word()));
             }
             view_dependent |= box_matrix.is_some() && mol.show_box;
             let mut meshes = Vec::new();
@@ -1038,6 +1068,16 @@ impl PreparedKey {
 }
 
 pub struct Raytracer {
+    module: wgpu::ShaderModule,
+    color_format: wgpu::TextureFormat,
+    mask_pipeline: Option<wgpu::ComputePipeline>,
+    mask_write: Option<wgpu::BindGroup>,
+    overlay: Option<super::surface_effects::Overlay>,
+    owners: Option<wgpu::Buffer>,
+    outlines: Vec<u32>,
+    has_glow: bool,
+    has_emission: bool,
+    lights: wgpu::Buffer,
     trace_pipeline: wgpu::ComputePipeline,
     trace_bgl: wgpu::BindGroupLayout,
     resolve_pipeline: wgpu::RenderPipeline,
@@ -1084,6 +1124,7 @@ struct TraceCursor {
     total: u32,
     chunk_cap: u32,
     tile_size: u32,
+    mask_sweep: bool,
     ox: u32,
     oy: u32,
 }
@@ -1092,6 +1133,30 @@ struct TraceCursor {
 const TRACE_TILE: u32 = 256;
 /// Diffuse path-tracing bounces when GI is on (must match `GI_BOUNCES` in `raytrace.wgsl`).
 const GI_BOUNCES: u32 = 3;
+
+fn mask_pipeline(device: &wgpu::Device, module: &wgpu::ShaderModule,
+    scene: &wgpu::BindGroupLayout) -> wgpu::ComputePipeline {
+    let image = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("rt-surface-mask"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0, visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: super::surface_effects::MASK_FORMAT,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        }],
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rt-surface-mask"),
+        bind_group_layouts: &[Some(scene), Some(&image)], immediate_size: 0,
+    });
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("rt-surface-mask"), layout: Some(&layout), module,
+        entry_point: Some("cs_surface_mask"), compilation_options: Default::default(), cache: None,
+    })
+}
 
 impl Raytracer {
     /// Build the ray-tracing pipelines, or `None` if the device can't support them
@@ -1145,6 +1210,8 @@ impl Raytracer {
                 store_entry(4), // triangles
                 store_entry(5), // bvh nodes
                 store_entry(6), // prim indices
+                store_entry(10), // representation bounds and emission
+                super::emitters::layout(wgpu::ShaderStages::COMPUTE),
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -1250,6 +1317,16 @@ impl Raytracer {
         });
 
         Some(Self {
+            module,
+            color_format,
+            mask_pipeline: None,
+            mask_write: None,
+            overlay: None,
+            owners: None,
+            outlines: Vec::new(),
+            has_glow: false,
+            has_emission: false,
+            lights: super::emitters::buffer(device),
             trace_pipeline,
             trace_bgl,
             resolve_pipeline,
@@ -1301,11 +1378,16 @@ impl Raytracer {
         self.prepared_key = None;
         self.bvh_cache = None;
         self.has_scene = !scene.is_empty();
+        self.outlines.clone_from(&scene.outlines);
+        self.has_glow = scene.owners.iter().any(|entry| entry[3] & 0x00ff_0000 != 0);
+        self.has_emission = scene.owners.iter().any(|entry| entry[3] >> 24 != 0);
+        if self.has_emission { scene.lights.upload(&rs.queue, &self.lights, glam::Mat4::IDENTITY); }
         self.has_transparent = scene.spheres.iter().any(|s| s.m[0] >> 24 < 255)
             || scene.cylinders.iter().any(|c| c.m[0] >> 24 < 255 || c.m[2] >> 24 < 255)
             || scene.mesh_verts.iter().any(|v| v.p[3].to_bits() >> 24 < 255);
         if !self.has_scene {
             self.trace_bindings = None;
+            self.owners = None;
             self.spheres = None; self.cylinders = None; self.mesh_verts = None;
             self.triangles = None; self.nodes = None; self.prim_indices = None;
             return;
@@ -1328,6 +1410,7 @@ impl Raytracer {
                 replaced = true;
             }
         };
+        write(&mut self.owners, bytemuck::cast_slice(&scene.owners), 16, "rt-owners");
         write(&mut self.spheres, bytemuck::cast_slice(&scene.spheres), std::mem::size_of::<GpuSphere>(), "rt-spheres");
         write(&mut self.cylinders, bytemuck::cast_slice(&scene.cylinders), std::mem::size_of::<GpuCylinder>(), "rt-cylinders");
         write(&mut self.mesh_verts, bytemuck::cast_slice(&scene.mesh_verts), std::mem::size_of::<GpuMeshVertex>(), "rt-mesh-verts");
@@ -1408,6 +1491,11 @@ impl Raytracer {
                             resource: self.prim_indices.as_ref().unwrap().as_entire_binding(),
                         },
                         wgpu::BindGroupEntry {
+                            binding: 10,
+                            resource: self.owners.as_ref().unwrap().as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry { binding: 11, resource: self.lights.as_entire_binding() },
+                        wgpu::BindGroupEntry {
                             binding: 7,
                             resource: wgpu::BindingResource::TextureView(&accums[write_idx].1),
                         },
@@ -1483,6 +1571,9 @@ impl Raytracer {
             pass.set_bind_group(0, resolve_bg, &[]);
             pass.draw(0..3, 0..1);
         }
+        if let Some(overlay) = &self.overlay {
+            overlay.composite(&rs.device, &mut encoder, target);
+        }
         crate::performance::submit(rs, encoder, gpu_timing);
     }
 
@@ -1500,6 +1591,27 @@ impl Raytracer {
     ) {
         if !self.has_scene {
             return;
+        }
+        let mut uniform = uniform;
+        let mask_sweep = self.has_glow || self.has_emission || self.outlines.iter().any(|&w| w != 0);
+        if mask_sweep {
+            uniform.depth_range[3] = self.outlines.len() as f32;
+            uniform.depth_range[2] = if self.has_emission { 1.0 - uniform.bg[3] } else { 0.0 };
+            let device = &rs.device;
+            let pipeline = self.mask_pipeline.get_or_insert_with(||
+                mask_pipeline(device, &self.module, &self.trace_bgl));
+            let overlay = self.overlay.get_or_insert_with(||
+                super::surface_effects::Overlay::new(device, self.color_format, size, true));
+            overlay.prepare(rs, size, &self.outlines, 1, self.has_glow, uniform.fog_color[3] == 0.0);
+            self.mask_write = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt-mask-write"), layout: &pipeline.get_bind_group_layout(1),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0, resource: wgpu::BindingResource::TextureView(&overlay.mask),
+                }],
+            }));
+        } else {
+            self.overlay = None;
+            self.mask_write = None;
         }
         self.ensure_accum(&rs.device, size);
         self.ensure_bindings(rs);
@@ -1536,6 +1648,7 @@ impl Raytracer {
             total: total_samples.max(1),
             chunk_cap,
             tile_size,
+            mask_sweep,
             ox: 0,
             oy: 0,
         });
@@ -1579,7 +1692,12 @@ impl Raytracer {
                     label: Some("rt-tile-pass"),
                     timestamp_writes: gpu_timing.as_mut().and_then(|f| f.compute("rt-tile-pass")),
                 });
-                pass.set_pipeline(&self.trace_pipeline);
+                if cur.mask_sweep {
+                    pass.set_pipeline(self.mask_pipeline.as_ref().unwrap());
+                    pass.set_bind_group(1, self.mask_write.as_ref().unwrap(), &[]);
+                } else {
+                    pass.set_pipeline(&self.trace_pipeline);
+                }
                 pass.set_bind_group(0, trace_bg, &[]);
                 pass.dispatch_workgroups(tw.div_ceil(8), th.div_ceil(8), 1);
             }
@@ -1593,8 +1711,14 @@ impl Raytracer {
                 cur.oy += cur.tile_size;
                 if cur.oy >= h {
                     cur.oy = 0;
-                    self.total_samples += chunk;
-                    self.read_idx = write_idx;
+                    if cur.mask_sweep {
+                        cur.mask_sweep = false;
+                        // Secondary rays only need owner lookup for light sources.
+                        if !self.has_emission { cur.uniform.depth_range[3] = 0.0; }
+                    } else {
+                        self.total_samples += chunk;
+                        self.read_idx = write_idx;
+                    }
                 }
             }
         }

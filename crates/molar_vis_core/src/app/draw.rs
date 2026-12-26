@@ -206,8 +206,7 @@ impl App {
         mol.trajectory.loop_mode = self.settings.behavior.loop_mode;
         // A drawn molecule reads best as Ball-and-Stick / Element color.
         if let Some(rep) = mol.reps.first_mut() {
-            rep.kind = RepKind::BallAndStick;
-            rep.params = RepParams::for_kind(RepKind::BallAndStick);
+            rep.set_style(rep_defaults.style_params(RepKind::BallAndStick));
             rep.color = ColorMethod::Element;
             rep.sel_text = "all".to_string();
             rep.sel_dirty = true;

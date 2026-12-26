@@ -19,6 +19,8 @@ Only report to me in ASD-STE100 Simplified Technical English.
 
 ## Documentation map
 
+Every custom color control must use the [shared picker with the active discrete palette](docs/CONVENTIONS.md#custom-colors).
+
 This file is the lean index. The detailed reference is split by domain under `docs/`, so the
 always-loaded context stays small. **Read the doc for the area your task touches** before you
 work in it:

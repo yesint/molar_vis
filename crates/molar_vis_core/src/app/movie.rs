@@ -294,12 +294,7 @@ impl App {
                 h,
                 self.camera.view(),
                 self.camera.proj(w as f32 / h as f32),
-                self.camera.is_perspective(),
-                self.camera.cue_uniform(),
-                self.camera.ao_uniform(),
-                self.camera.shadow_uniform(),
-                self.camera.background,
-                self.camera.eye_depth_range(),
+                &self.camera,
                 &self.scene,
             ));
         }

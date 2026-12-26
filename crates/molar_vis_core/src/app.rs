@@ -1079,12 +1079,7 @@ impl App {
                 h,
                 view,
                 proj,
-                self.camera.is_perspective(),
-                self.camera.cue_uniform(),
-                self.camera.ao_uniform(),
-                self.camera.shadow_uniform(),
-                self.camera.background,
-                self.camera.eye_depth_range(),
+                &self.camera,
                 &self.scene,
             );
             if let Err(error) = rs.device.poll(wgpu::PollType::wait_indefinitely()) {
@@ -1328,6 +1323,17 @@ impl App {
     pub fn set_ambient_occlusion(&mut self, enabled: bool, strength: f32, radius: f32) {
         self.camera.ao = Ao { enabled, strength, radius };
         self.view_dirty = true;
+    }
+
+    /// Draw a colored exterior silhouette on one representation.
+    pub fn set_rep_silhouette(&mut self, mol: usize, rep: usize, width: u32, color: [u8; 3]) -> Result<(), String> {
+        let r = self.scene.molecules.get_mut(mol).and_then(|m| m.reps.get_mut(rep))
+            .ok_or_else(|| "representation does not exist".to_string())?;
+        let mut options = r.material.options();
+        options.silhouette = crate::material::Silhouette { width: width.min(4), color };
+        r.material = r.material.with_options(options);
+        self.view_dirty = true;
+        Ok(())
     }
 
     /// Real-time cast shadows: `strength` scales how dark shadowed areas get.

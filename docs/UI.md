@@ -208,7 +208,7 @@ The shared footer contains exactly **Default / Revert / Save** on every tab:
   the editor open. Closing keeps live changes and does not save them as defaults.
 
 View controls include projection, frame fill (used on the next framing action), fog,
-background (Solid, Gradient or Transparent; Transparent shows a checkerboard), AO radius in nm, shadow softness, GI, and axes. Representation preferences
+background (Solid, Gradient and Transparent appear on separate rows with swatches beside the selected mode), AO radius in nm, shadow softness, GI, and axes. Representation preferences
 update loaded representations and also govern new ones. Picking and playback changes
 apply live. Bond-detection settings re-evaluate loaded connectivity and govern new loads;
 recorded chemical orders and source bonds are preserved. Save failures appear in the editor.
@@ -228,8 +228,8 @@ resets only this page's colors. The shared Default / Revert / Save footer retain
 usual all-settings behavior. Sessions store the active palette independently of saved
 startup defaults; older sessions without colors keep the active startup preferences.
 All color pickers show the active discrete palette as clickable swatches on the
-right, including element, secondary-structure, gradient, Solid, background, and
-accent colors. Selecting a swatch applies its color and keeps the picker open.
+right, including element, secondary-structure, gradient, Solid, background,
+silhouette, glow, emission and accent colors. Selecting a swatch applies its color and keeps the picker open.
 
 Toolbar buttons use the **`overlay_button` helper** (a fixed-height framed button, glyph **centered
 by ink bounds** `Galley::mesh_bounds`, not the font line-box); the **`toolbar_label`** helper draws
@@ -273,7 +273,10 @@ via `dnd_hover_payload`/`dnd_release_payload`):
   shaded with that material as an `egui::Mesh` (per-vertex Blinn-Phong via `preview_shade`, matching
   the lit shaders: `base·(amb+dif·N·L)+spec·(N·H)^exp` + outline + opacity-as-alpha;
   `push_preview_sphere`/`push_preview_bond`), so Glossy/Metal/Diffuse/Glass/Ghost/AO… read
-  distinctly). The expanded settings
+  distinctly). A representation uses the configured defaults the first time
+  you select a style. Each later visit restores that style's last settings.
+  **Defaults** resets only the active style. Duplicates inherit the saved
+  settings and can be edited independently. The expanded settings
   panel (`draw_rep_params`) is **tabbed** — **[Style]** (per-style geometry params: VDW
   *Sphere scale*, Lines *Line width (px)*, Licorice/Ball-and-Stick radii, Cartoon ribbon
   dims, Surface probe/quality/smoothing + SS-algorithm + Defaults; Lines, Licorice, and
@@ -288,7 +291,10 @@ via `dnd_hover_payload`/`dnd_release_payload`):
   molecule has a box** — gated by `mol.system.state().pbox.is_some()`: *Self* / *Box* checkboxes
   + six `spin_u32` spinboxes −x/+x/−y/+y/−z/+z (a `DragValue` flanked by `−`/`+` step buttons,
   range 0..=8) giving the image counts along ±a,±b,±c; these
-  are render-only so the tab returns a `view_dirty` bool instead of setting `geom_dirty`), and
+  are render-only so the tab returns a `view_dirty` bool instead of setting `geom_dirty`),
+  **[Visuals]** (Silhouette width and line color, Glow and Emission strengths
+  and their shared custom color). Set a slider to zero to disable the effect.
+  Sessions preserve all three values and the selected colors. The final optional tab is
   **[Color]** (`draw_color_tab`, **only shown for a color scheme that has options** — gated the same
   way [Periodic] is gated on a box, so today only `Charge`): *partial* / *formal* **radio buttons**
   (`rep.charge_kind`) with an **icon-only ⚡ button right after *Partial*** (tip *"Compute Espaloma

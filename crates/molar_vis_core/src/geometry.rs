@@ -87,12 +87,9 @@ impl RepKind {
     }
 }
 
-/// Tunable representation parameters (nm). Defaults follow VMD conventions
-/// converted to nm (VMD's Å values / 10).
-/// Tunable parameters for a representation (nm). Each style carries only the
-/// knobs it actually uses; `for_kind` resets to that style's VMD-derived
-/// defaults (VMD's Å values / 10). The variant always matches the rep's
-/// `RepKind` — switching style replaces it wholesale.
+/// Parameters for one style. Distances use nm (VMD's Å values / 10).
+/// A representation remembers one set per visited style. The active variant
+/// matches its `RepKind`. Use `for_kind` to restore factory defaults.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RepParams {
     Vdw {
@@ -127,6 +124,11 @@ pub enum RepParams {
         width: f32,
     },
     Cartoon {
+        /// Spline intervals between consecutive backbone atoms at full detail.
+        #[serde(default = "cartoon::default_subdivisions")]
+        subdivisions: usize,
+        #[serde(default)]
+        adaptive_detail: bool,
         /// Coil/turn tube radius.
         coil_radius: f32,
         /// Helix/sheet ribbon half-width.
@@ -213,6 +215,11 @@ impl RepParams {
             (Self::BallAndStick { bond_smoothing, .. }, "bond_smoothing") => *bond_smoothing = fraction()?,
             (Self::Lines { bond_color_blend, .. } | Self::Licorice { bond_color_blend, .. }
                 | Self::BallAndStick { bond_color_blend, .. }, "bond_color_blend") => *bond_color_blend = fraction()?,
+            (Self::Cartoon { subdivisions, .. }, "subdivisions" | "spline_subdivisions") => {
+                *subdivisions = value.as_u64().filter(|n| (4..=24).contains(n))
+                    .ok_or_else(|| format!("{name} must be an integer between 4 and 24"))? as usize;
+            }
+            (Self::Cartoon { adaptive_detail, .. }, "adaptive_detail") => *adaptive_detail = boolean()?,
             (Self::Cartoon { coil_radius, .. }, "coil_radius") => *coil_radius = positive()?,
             (Self::Cartoon { ribbon_width, .. }, "ribbon_width") => *ribbon_width = positive()?,
             (Self::Cartoon { ribbon_thickness, .. }, "ribbon_thickness") => *ribbon_thickness = positive()?,
@@ -281,6 +288,8 @@ impl RepParams {
             },
             RepKind::Lines => RepParams::Lines { width: 1.0, bond_color_blend: 0.0 },
             RepKind::Cartoon => RepParams::Cartoon {
+                subdivisions: cartoon::default_subdivisions(),
+                adaptive_detail: false,
                 coil_radius: 0.03,
                 ribbon_width: 0.15,
                 ribbon_thickness: 0.03,
@@ -464,24 +473,10 @@ pub(crate) fn build_with_reference(
                 ..Default::default()
             }
         }
-        RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, cutouts, cutout_membrane } => {
-            let ss = ss.expect("ss computed for cartoon");
-            GeometryData {
-                mesh: cartoon::build(
-                    bound,
-                    &colorizer,
-                    ss,
-                    coil_radius,
-                    ribbon_width,
-                    ribbon_thickness,
-                    bevel_height,
-                    cutouts,
-                    cutout_membrane,
-                    pbox,
-                ),
-                ..Default::default()
-            }
-        }
+        RepParams::Cartoon { .. } => GeometryData {
+            mesh: cartoon::build(bound, &colorizer, ss.expect("ss computed for cartoon"), params, pbox),
+            ..Default::default()
+        },
         RepParams::Surface { probe, quality, smoothing } => GeometryData {
             mesh: surface::build(bound, &colorizer, probe, quality, smoothing),
             ..Default::default()

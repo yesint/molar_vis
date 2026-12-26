@@ -2,6 +2,15 @@
 
 > Reference doc for [molar_vis](../CLAUDE.md). Split out of the master `CLAUDE.md` for on-demand reading — see it for the project overview, build quick-start, and the full docs index.
 
+## Custom colors
+
+Every custom color control must show the shared picker with the active discrete
+palette beside the free color editor. Use `color_dropdown` for sRGB swatches,
+`color_submenu` for linear RGBA values, or `color_picker_contents` inside an
+existing popup. These functions live in `crates/molar_vis_core/src/app/widgets.rs`.
+Pass the active palette from `ColorPreferences::discrete_palette()`. Do not
+call egui's built-in color editors or use the free color editor on its own.
+
 ## Conventions & gotchas
 
 - CPU-side indices are `usize` (`bonds: Vec<[usize;2]>`, `sel_indices: Vec<usize>`);

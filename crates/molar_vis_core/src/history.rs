@@ -40,6 +40,8 @@ pub struct RepState {
     pub id: RepId,
     pub kind: RepKind,
     pub params: RepParams,
+    #[serde(default, skip_serializing_if = "<[RepParams]>::is_empty")]
+    pub(crate) inactive_styles: std::sync::Arc<[RepParams]>,
     pub color: ColorMethod,
     #[serde(with = "SsAlgorithmDef")]
     pub ss_algo: SsAlgorithm,
@@ -80,6 +82,7 @@ impl RepState {
             label: r.label.clone(),
             kind: r.kind,
             params: r.params,
+            inactive_styles: r.inactive_styles.clone(),
             color: r.color,
             ss_algo: r.ss_algo,
             sel_text: r.sel_text.clone(),
@@ -109,6 +112,7 @@ impl RepState {
             self.periodic,
             self.smooth_window,
         );
+        rep.inactive_styles = self.inactive_styles.clone();
         rep.charge_kind = self.charge_kind;
         rep.id = self.id;
         rep.label = self.label.clone();
@@ -439,6 +443,7 @@ fn update_rep(cur: &mut Representation, s: &RepState) {
     }
     cur.set_material(s.material);
     // Cheap, no-geometry changes (periodic display is render-only too).
+    cur.inactive_styles.clone_from(&s.inactive_styles);
     cur.label.clone_from(&s.label);
     cur.visible = s.visible;
     cur.dynamic = s.dynamic;
@@ -868,6 +873,36 @@ mod tests {
     fn coords_of(scene: &Scene, atoms: &[usize]) -> Vec<[f32; 3]> {
         let st = scene.molecules[0].data.state();
         atoms.iter().map(|&a| { let p = st.coords[a]; [p.x, p.y, p.z] }).collect()
+    }
+
+    #[test]
+    fn undo_redo_restores_inactive_style_settings_without_rebuilding_the_active_style() {
+        let mut scene = load_scene();
+        let lines = RepParams::for_kind(RepKind::Lines);
+        let surface = RepParams::for_kind(RepKind::Surface);
+        let edited = RepParams::Surface { probe: 0.21, quality: 4, smoothing: 1 };
+        let rep = &mut scene.molecules[0].reps[0];
+        rep.set_style(surface);
+        rep.set_style(lines);
+        let mut history = History::new(EditState::capture(&scene));
+        let rep = &mut scene.molecules[0].reps[0];
+        rep.set_style(surface);
+        rep.params = edited;
+        rep.set_style(lines);
+        rep.geom_dirty = false;
+        history.maybe_record(EditState::capture(&scene));
+        let check = |scene: &Scene, params| {
+            let rep = &scene.molecules[0].reps[0];
+            assert_eq!(rep.params, lines);
+            assert!(!rep.geom_dirty);
+            let mut copy = rep.duplicate();
+            copy.set_style(surface);
+            assert_eq!(copy.params, params);
+        };
+        history.undo(&mut scene).unwrap();
+        check(&scene, surface);
+        history.redo(&mut scene).unwrap();
+        check(&scene, edited);
     }
 
     #[test]

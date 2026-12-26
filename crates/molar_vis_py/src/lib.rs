@@ -1329,6 +1329,16 @@ impl RepHandle {
         query_job(&self.jobs, py, move |app| { let (mi, ri) = app.resolve_rep(mol, rep)?; app.set_rep_material(mi, ri, &v) })
     }
 
+    /// Set the outline width in pixels (0 disables it) and the RGB color (0–255).
+    #[pyo3(signature = (width=1, color=(0, 0, 0)))]
+    fn silhouette(&self, py: Python<'_>, width: u32, color: (u8, u8, u8)) -> PyResult<()> {
+        let (mol, rep) = (self.mol, self.rep);
+        query_job(&self.jobs, py, move |app| {
+            let (mi, ri) = app.resolve_rep(mol, rep)?;
+            app.set_rep_silhouette(mi, ri, width, color.into())
+        })
+    }
+
     /// Change geometry parameters for the current style, e.g. `rep.set_params(coil_radius=0.07)`.
     /// An invalid parameter raises ValueError and leaves the representation unchanged.
     #[pyo3(signature = (**kwargs))]

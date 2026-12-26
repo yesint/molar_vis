@@ -545,12 +545,7 @@ mod tests {
                 [91, 83],
                 camera.view(),
                 camera.proj(91.0 / 83.0),
-                camera.is_perspective(),
-                camera.cue_uniform(),
-                camera.ao_uniform(),
-                camera.shadow_uniform(),
-                camera.background,
-                camera.eye_depth_range(),
+                &camera,
                 1.0,
                 scene,
             );

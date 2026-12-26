@@ -367,8 +367,7 @@ impl Scene {
     pub(super) fn style_receptor(&mut self, mi: usize) {
         let mol = &mut self.molecules[mi];
         if let Some(rep) = mol.reps.first_mut() {
-            rep.kind = RepKind::Cartoon;
-            rep.params = RepParams::for_kind(RepKind::Cartoon);
+            rep.set_style(RepParams::for_kind(RepKind::Cartoon));
             rep.color = ColorMethod::SecStruct;
             rep.sel_text = HEAVY_ATOMS.to_string();
             rep.sel_dirty = true;

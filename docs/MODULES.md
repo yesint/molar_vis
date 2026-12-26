@@ -220,7 +220,11 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   the dashed bonds; no fade). The mesh material stamping in `build` *multiplies* (not overwrites)
   the per-vertex alpha so the transparent gap rings survive.
 - `geometry/cartoon.rs` — per-chain spline through Cα using VMD's **modified Catmull-Rom
-  basis (slope 1.25, interpolating)** + 12 subdivisions — helices genuinely coil but the
+  basis (slope 1.25, interpolating)** with 4–24 subdivisions per residue (default 12).
+  When adaptive detail is active, the viewport halves the subdivision count during
+  trajectory playback, rounding up with a minimum of four. Play and pause update
+  the cached mesh and its pick data, while captures always use full detail.
+  Helices genuinely coil but the
   slope-1.25 tangents make the loops round/smooth (standard CR slope 2 looked angular). SS
   classes are cleaned first: β-bridge → coil and single-residue helix/sheet runs demoted to
   coil (else spurious stubs/arrows). Ribbon orientation = VMD's
@@ -388,6 +392,11 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   reloads each molecule via `data::load`, rebuilds reps, replays trajectories with
   `read_frames_sync`, applies the view state, and resets the undo history — loading a session (or
   New) = opening a document, not an undo step.
+  Each representation keeps the active style's geometry settings in `params`.
+  `Representation::set_style` exchanges those settings with the requested
+  style in `inactive_styles`, using configured defaults on the first visit.
+  `RepState` includes the inactive styles in undo history and sessions.
+  Snapshots share the list until a style changes.
   `SsAlgorithm` (foreign, no serde) rides a `#[serde(remote)]` shim in `history.rs`; `Camera`
   derives serde via glam's `serde` feature.
 - `settings.rs` — **persistent program settings** (M21). `Settings { format, version, appearance,
@@ -601,6 +610,22 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   (`PollType::Poll` each frame) → write the PNG — no UI freeze; the live viewport (and its glow) stays
   interactive meanwhile. (WebGL2 wasm has no compute → ray tracer absent → Save falls back to the
   rasterized capture.) 4 BVH unit tests.
+  **Silhouette** reads a per-representation color and width. A single opaque
+  representation can use the depth buffer to identify adjacent background
+  pixels. Multiple representations, transparency, glow and emission use an RG32Uint
+  mask containing the nearest owner, depth and lighting data. The tracer fills
+  it with a tiled sweep of center rays. The outline lookup in
+  `surface_effects.wgsl` uses the style of the nearer representation.
+  **Emission** uses `render/emitters.rs` to group emitting geometry into at
+  most 64 area-weighted sources. The viewport and tracer compute direct light
+  from distance, surface normal, diffuse reflectance and source power. The
+  viewport interpolates incident light from both sides of each cartoon vertex.
+  The tracer also checks visibility along the light path. Its GI fraction uses
+  emitted radiance at secondary hits, so direct lighting is counted only
+  once. **Glow** adds a halo after transparency compositing. Only Glow uses
+  the half-resolution blur targets. The halo adds light to the scene and
+  supplies its own alpha on an empty transparent background. Zero width or
+  strength disables an effect. Sessions store the slider values directly.
   **Global illumination (tier 2, `Camera::gi` = a 0..1 *strength*):** when `gi > 0` the trace
   path-traces (`shade_gi` in `raytrace.wgsl`) instead of tier-1 direct shading — per hit: direct key
   light (soft-shadowed) + `GI_BOUNCES` (3) cosine-weighted diffuse bounces, Russian-roulette terminated,

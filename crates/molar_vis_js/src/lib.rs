@@ -1360,6 +1360,16 @@ impl RepHandle {
         );
     }
 
+    /// Set the outline width in pixels (0 disables it) and the packed 0xRRGGBB color.
+    pub async fn silhouette(&self, width: u32, color: u32) -> Result<(), JsError> {
+        let (mol, rep) = (self.mol, self.rep);
+        let [_, r, g, b] = color.to_be_bytes();
+        query_job(&self.jobs, move |app| {
+            let (mi, ri) = app.resolve_rep(mol, rep)?;
+            app.set_rep_silhouette(mi, ri, width, [r, g, b])
+        }).await
+    }
+
     /// Apply a selection expression and preserve it in the representation's text field.
     /// Rejects invalid syntax and stale representation handles.
     pub async fn select_text(&self, text: String) -> Result<(), JsError> {

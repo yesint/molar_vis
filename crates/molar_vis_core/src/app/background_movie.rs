@@ -456,12 +456,7 @@ fn run_worker(
                 h,
                 camera.view(),
                 camera.proj(w as f32 / h as f32),
-                camera.is_perspective(),
-                camera.cue_uniform(),
-                camera.ao_uniform(),
-                camera.shadow_uniform(),
-                camera.background,
-                camera.eye_depth_range(),
+                &camera,
                 &scene,
             )
         };

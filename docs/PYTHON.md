@@ -140,12 +140,13 @@ the representation keeps its previous settings.
 
 ```python
 loop = mol.add_rep(s("resid 40:55"), style="cartoon", color="ss")
-loop.set_params(coil_radius=0.07)  # nm
+loop.set_params(coil_radius=0.07, subdivisions=16, adaptive_detail=True)
+loop.silhouette(width=2, color=(30, 70, 180))  # RGB 0–255, width 0–4 pixels (0 disables the outline)
 ```
 
 | Style | Geometry parameters |
 |---|---|
-| Cartoon | `coil_radius` and `bevel_height` (nm), `ribbon_width` and `ribbon_thickness` (half-width and half-thickness in nm), `cutouts` and `cutout_membrane` (booleans) |
+| Cartoon | `subdivisions` (integer, 4–24), `adaptive_detail` (boolean, reduces subdivisions during playback), `coil_radius` and `bevel_height` (nm), `ribbon_width` and `ribbon_thickness` (half-width and half-thickness in nm), `cutouts` and `cutout_membrane` (booleans) |
 | Licorice | `bond_radius` (nm), `bond_color_blend` (0–1) |
 | Ball-and-stick | `bond_radius` (nm), `sphere_scale`, `bond_smoothing` and `bond_color_blend` (both 0–1) |
 | VDW | `vdw_scale` or `scale` (radius multiplier) |

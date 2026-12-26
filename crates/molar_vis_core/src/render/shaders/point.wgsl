@@ -69,3 +69,10 @@ fn fs_glow(in: VsOut) -> @location(0) vec4<f32> {
     if dot(in.uv, in.uv) > 1.0 { discard; }
     return vec4<f32>(camera.glow_color.rgb, clamp(0.85 * camera.params.w, 0.0, 1.0));
 }
+
+@fragment
+fn fs_mask(in: VsOut) -> @location(0) vec2<u32> {
+    if dot(in.uv, in.uv) > 1.0 { discard; }
+    if (in.color.a <= 0.0) { discard; }
+    return surface_mask(u32(camera.depth_range.z), in.clip.z, in.color, u32(camera.depth_range.w));
+}

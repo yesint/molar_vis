@@ -207,3 +207,17 @@ fn fs_oit(in: VsOut) -> OitOut {
     out.depth = line_depth(in);
     return out;
 }
+
+struct MaskOut {
+    @location(0) mask: vec2<u32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_mask(in: VsOut) -> MaskOut {
+    if outside_line(in) { discard; }
+    let base = line_color(in);
+    let depth = line_depth(in);
+    if (base.a <= 0.0) { discard; }
+    return MaskOut(surface_mask(u32(camera.depth_range.z), depth, base, u32(camera.depth_range.w)), depth);
+}

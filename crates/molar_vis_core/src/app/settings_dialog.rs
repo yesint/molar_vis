@@ -643,31 +643,26 @@ pub(super) fn settings_page_view(
 
         }
         ViewPage::Scene => {
+            ui.label(bold_name(ui, "Background"));
             ui.horizontal(|ui| {
-                ui.label(bold_name(ui, "Background"));
                 ui.radio_value(&mut v.background.kind, BgKind::Solid, "Solid");
-                ui.radio_value(&mut v.background.kind, BgKind::Gradient, "Gradient");
-                ui.radio_value(&mut v.background.kind, BgKind::Transparent, "Transparent");
-            });
-            ui.horizontal(|ui| match v.background.kind {
-                BgKind::Solid => {
-                    ui.label("Color");
+                if v.background.kind == BgKind::Solid {
                     color_submenu(ui, "set_bg", &mut v.background.color, palette);
                 }
-                BgKind::Gradient => {
+            });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut v.background.kind, BgKind::Gradient, "Gradient");
+                if v.background.kind == BgKind::Gradient {
                     ui.label("Top");
                     color_submenu(ui, "set_bg_top", &mut v.background.top, palette);
                     ui.label("Bottom");
                     color_submenu(ui, "set_bg_bot", &mut v.background.bottom, palette);
                 }
-                BgKind::Transparent => {
-                    ui.label(
-                        egui::RichText::new("PNG images keep alpha; MP4 movies show black.")
-                            .small()
-                            .weak(),
-                    );
-                }
             });
+            ui.radio_value(&mut v.background.kind, BgKind::Transparent, "Transparent");
+            if v.background.kind == BgKind::Transparent {
+                ui.weak("PNG images keep transparency. MP4 movies use black.");
+            }
 
             ui.add_space(8.0);
             ui.label(bold_name(ui, "Orientation axes"));
@@ -907,7 +902,12 @@ fn settings_layout(
 ) {
     if popup {
         ui.set_width(300.0);
-        egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true])
+        // Fit the popup to its contents unless the screen leaves too little
+        // room for the controls and the fixed row of buttons below them.
+        let available = ui.ctx().content_rect().bottom() - ui.cursor().top();
+        let footer = dropdown_height(ui) + ui.spacing().item_spacing.y * 2.0 + 24.0;
+        ui.set_max_height(available);
+        egui::ScrollArea::vertical().max_height((available - footer).max(80.0)).auto_shrink([false, true])
             .show(ui, |ui| content(ui, *page));
         return;
     }
@@ -1034,20 +1034,20 @@ impl App {
                     mol.hover_detail_dirty = true;
                 }
                 if force || previous.reps.kind != next.reps.kind {
-                    rep.kind = next.reps.kind;
-                    rep.params = next.reps.style_params(rep.kind);
+                    rep.set_style(next.reps.style_params(next.reps.kind));
+                    if force { rep.inactive_styles = Default::default(); }
                 }
                 if force || previous.reps.color != next.reps.color {
                     rep.color = next.reps.color;
                 }
                 if force || previous.reps.material != next.reps.material {
-                    rep.set_material(next.reps.material_for(next.reps.material));
+                    rep.set_material(next.reps.material_for(next.reps.material).with_effects_from(rep.material));
                 }
                 if force || previous.reps.style_params(rep.kind) != next.reps.style_params(rep.kind) {
                     rep.params = next.reps.style_params(rep.kind);
                 }
                 if previous.reps.materials != next.reps.materials {
-                    rep.set_material(next.reps.material_for(rep.material.preset()));
+                    rep.set_material(next.reps.material_for(rep.material.preset()).with_effects_from(rep.material));
                 }
                 if force || previous.reps.ss_algo != next.reps.ss_algo { rep.ss_algo = next.reps.ss_algo; }
                 if force || previous.reps.selection != next.reps.selection {
@@ -1300,6 +1300,7 @@ impl SettingsDialog {
             if let Some(mol) = scene.molecules.iter_mut().find(|m| m.id == *id) {
                 if self.reps_changed {
                     for (rep, original) in mol.reps.iter_mut().zip(reps) {
+                        rep.inactive_styles.clone_from(&original.inactive_styles);
                         if rep.kind == original.kind && rep.params == original.params
                             && rep.color == original.color && rep.ss_algo == original.ss_algo
                             && rep.sel_text == original.sel_text
@@ -1373,7 +1374,7 @@ mod live_settings_tests {
     fn revert_restores_distinct_rep_and_playback_values() {
         let mut scene = scene();
         let mol = &mut scene.molecules[0];
-        mol.reps[0].kind = RepKind::Cartoon;
+        mol.reps[0].set_style(RepParams::for_kind(RepKind::Cartoon));
         mol.reps[0].color = ColorMethod::Chain;
         mol.reps.push(Representation::new(RepKind::Vdw));
         mol.trajectory.speed_fps = 37.0;
@@ -1388,7 +1389,7 @@ mod live_settings_tests {
         dialog.reps_changed = true;
         dialog.playback_changed = true;
         for rep in &mut scene.molecules[0].reps {
-            rep.kind = RepKind::Lines;
+            rep.set_style(RepParams::for_kind(RepKind::Lines));
             rep.color = ColorMethod::Element;
         }
         scene.molecules[0].trajectory.speed_fps = 15.0;
@@ -1724,6 +1725,55 @@ mod navigation_tests {
     use super::*;
 
     #[test]
+    fn scene_background_choices_stack_under_the_heading() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &Default::default());
+        let mut view = crate::settings::ViewDefaults::default();
+        for kind in [BgKind::Solid, BgKind::Gradient, BgKind::Transparent] {
+            view.background.kind = kind;
+            let output = ctx.run_ui(Default::default(), |ui| {
+                ui.set_width(300.0);
+                settings_page_view(ui, &mut view, &mut ViewPage::Scene, true, None, &[]);
+            });
+            let pos = |label: &str| output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos),
+                _ => None,
+            }).unwrap_or_else(|| panic!("missing {label}"));
+            assert!(pos("Background").y < pos("Solid").y);
+            assert!(pos("Solid").y < pos("Gradient").y && pos("Gradient").y < pos("Transparent").y);
+            assert_eq!(pos("Solid").x, pos("Transparent").x);
+        }
+    }
+
+    #[test]
+    fn lighting_popup_fits_the_controls_when_there_is_room() {
+        for height in [480.0, 900.0] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, &Default::default());
+            let mut view = crate::settings::ViewDefaults::default();
+            let mut clipped = false;
+            for _ in 0..3 {
+                let _ = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, height))),
+                    ..Default::default()
+                }, |root| {
+                    egui::Window::new("view_settings").title_bar(false).resizable(false)
+                        .fixed_pos(egui::pos2(300.0, 48.0)).show(root.ctx(), |ui| {
+                            settings_layout(ui, true, &mut SettingsPage::View, |ui, _| {
+                                settings_page_view(ui, &mut view, &mut ViewPage::Lighting, true, None, &[]);
+                                clipped = ui.min_rect().bottom() > ui.clip_rect().bottom() + 0.5;
+                            });
+                            ui.add_space(8.0);
+                            let _ = ui.button("Default");
+                            assert!(ui.min_rect().bottom() <= height);
+                        });
+                });
+            }
+            if height == 900.0 { assert!(!clipped, "Lighting should expand to its full height"); }
+        }
+    }
+
+    #[test]
     fn settings_pages_form_a_vertical_list_and_open_interactions() {
         for theme in [crate::settings::ThemeMode::Dark, crate::settings::ThemeMode::Light] {
             let ctx = egui::Context::default();
@@ -2034,12 +2084,7 @@ impl SettingsPreview {
                 render_size,
                 camera.view(),
                 camera.proj(1.0),
-                false,
-                camera.cue_uniform(),
-                camera.ao_uniform(),
-                camera.shadow_uniform(),
-                camera.background,
-                camera.eye_depth_range(),
+                camera,
                 0.0,
                 scene,
             );
@@ -2206,12 +2251,7 @@ mod material_preview_tests {
                 232,
                 camera.view(),
                 camera.proj(1.0),
-                false,
-                camera.cue_uniform(),
-                camera.ao_uniform(),
-                camera.shadow_uniform(),
-                camera.background,
-                camera.eye_depth_range(),
+                camera,
                 &preview.scene,
             );
             preview
@@ -2300,12 +2340,7 @@ mod material_preview_tests {
             232,
             camera.view(),
             camera.proj(1.0),
-            false,
-            camera.cue_uniform(),
-            camera.ao_uniform(),
-            camera.shadow_uniform(),
-            camera.background,
-            camera.eye_depth_range(),
+            camera,
             &preview.protein,
         );
         preview

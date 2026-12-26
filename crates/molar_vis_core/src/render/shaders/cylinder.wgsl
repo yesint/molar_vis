@@ -232,6 +232,7 @@ struct OpaqueOut {
 // and the analytic [0,1] window depth. Misses `discard`. `normal`/`view_dir`
 // (view space) are also returned for the selection glow's Fresnel rim.
 struct Hit {
+    base: vec4<f32>,
     position: vec3<f32>,
     color: vec3<f32>,
     alpha: f32,
@@ -336,7 +337,7 @@ fn compute_hit(in: VsOut) -> Hit {
     lit = apply_outline(lit, normal, view_dir, in.mat);
 
     let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
-    return Hit(hit, select(apply_fog(lit, hit.z), lit, unfogged), base_color.a, clip.z / clip.w, hit.z, normal, view_dir);
+    return Hit(base_color, hit, select(apply_fog(lit, hit.z), lit, unfogged), base_color.a, clip.z / clip.w, hit.z, normal, view_dir);
 }
 
 // Additive cyan "rim glow" for the active (pending) selection (see sphere.wgsl).
@@ -392,4 +393,19 @@ fn fs_oit(in: VsOut) -> OitOut {
 @fragment
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     return compute_hit(in).depth;
+}
+
+struct MaskOut {
+    @location(0) mask: vec2<u32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+fn fs_mask(in: VsOut) -> MaskOut {
+    let hit = compute_hit(in);
+    if (envelope_hidden(hit.position, in.instance, true)) { discard; }
+    let base = hit.base;
+    let depth = hit.depth;
+    if (base.a <= 0.0) { discard; }
+    return MaskOut(lit_mask(camera.depth_range, depth, base, in.mat, hit.position, hit.normal, camera.cue), depth);
 }
