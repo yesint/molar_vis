@@ -94,7 +94,7 @@ impl Pipelines {
                 targets,
                 false,
                 cmp,
-                "fs_main",
+                "fs_label",
                 None,
             ),
             path: mesh::build_pipeline(

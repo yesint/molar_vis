@@ -338,6 +338,9 @@ impl Representation {
             self.inactive_styles = self.inactive_styles.iter().copied().chain([self.params]).collect();
             initial
         };
+        if self.color == self.kind.default_color() {
+            self.color = kind.default_color();
+        }
         self.kind = kind;
         self.geom_dirty = true;
     }
@@ -471,7 +474,7 @@ impl Representation {
         Self::restore(
             kind,
             RepParams::for_kind(kind),
-            ColorMethod::Element,
+            kind.default_color(),
             SsAlgorithm::default(),
             "all".to_string(),
             true,
@@ -515,7 +518,7 @@ impl Representation {
         let mut rep = Self::restore(
             d.kind,
             params,
-            d.color,
+            d.color.unwrap_or_else(|| d.kind.default_color()),
             d.ss_algo,
             d.selection.clone(),
             true,
@@ -2099,6 +2102,22 @@ mod tests {
     use super::*;
     use crate::data::bonds::BondParams;
     use crate::settings::RepDefaults;
+
+    #[test]
+    fn cartoon_follows_structure_by_default_and_respects_custom_colors() {
+        let mut rep = Representation::new(RepKind::Cartoon);
+        assert_eq!(rep.color, ColorMethod::SecStruct);
+        rep.set_style(RepParams::for_kind(RepKind::Vdw));
+        assert_eq!(rep.color, ColorMethod::Element);
+        rep.color = ColorMethod::Chain;
+        rep.set_style(RepParams::for_kind(RepKind::Cartoon));
+        assert_eq!(rep.color, ColorMethod::Chain);
+        let mut defaults = RepDefaults { kind: RepKind::Cartoon, ..Default::default() };
+        assert_eq!(Representation::from_defaults(&defaults).color, ColorMethod::SecStruct);
+        defaults.color = Some(ColorMethod::Element);
+        let explicit = Representation::from_defaults(&defaults);
+        assert_eq!(explicit.duplicate().color, ColorMethod::Element);
+    }
 
     fn fixture(name: &str) -> std::path::PathBuf {
         std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests")).join(name)

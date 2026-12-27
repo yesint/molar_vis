@@ -12,6 +12,7 @@ struct Camera {
     // glow and the cues egui draws over the scene are one decision. See `theme::glow_color`.
     glow_color: vec4<f32>,
     path_animation: vec4<f32>,
+    lighting: LightingFrame,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -99,7 +100,7 @@ fn shade(in: VsOut) -> vec4<f32> {
         let sample = path_sample_eye(in);
         return glowing_path_color(in.color.rgb, sample.radius2, in.color.a * sample.intensity, camera.fog_color.rgb);
     }
-    var lit = shade_material(in.color.rgb, n, view_dir, unpack_mat(in.mat), true, in.mat);
+    var lit = forward_shading(in.color.rgb, n, view_dir, in.mat, camera.lighting, in.view_pos);
     lit = apply_outline(lit, n, view_dir, in.mat);
     let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
     return vec4<f32>(select(apply_fog(lit, in.view_pos.z), lit, unfogged), in.color.a);
@@ -107,7 +108,7 @@ fn shade(in: VsOut) -> vec4<f32> {
 
 struct OpaqueOut {
     @location(0) color: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    @location(1) normal: vec4<u32>,
 };
 
 // Closed meshes cast from their light-space exit surface. Classify with the
@@ -130,8 +131,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front: bool) -> OpaqueOut {
     let view_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(-in.view_pos), camera.params.x > 0.5);
     if (dot(n, view_dir) < 0.0) { n = -n; }
     var out: OpaqueOut;
-    out.color = shade(in);
-    out.normal = vec4<f32>(n, normal_tag(in.mat));
+    if (camera.lighting.params.y < 0.5 || normal_tag(in.mat) < 0.0) { out.color = shade(in); }
+    out.normal = surface_record(n, in.color.rgb, in.mat, camera.lighting.params.z, 2u);
     return out;
 }
 
@@ -191,7 +192,7 @@ fn path_depth(p: vec3<f32>) -> f32 {
 
 struct PathOpaqueOut {
     @location(0) color: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    @location(1) normal: vec4<u32>,
     @builtin(frag_depth) depth: f32,
 };
 
@@ -200,7 +201,7 @@ fn fs_path_main(in: VsOut, @builtin(front_facing) front: bool) -> PathOpaqueOut 
     if (!front) { discard; }
     let sample = path_sample_eye(in);
     let color = glowing_path_color(in.color.rgb, sample.radius2, in.color.a * sample.intensity, camera.fog_color.rgb);
-    return PathOpaqueOut(color, vec4<f32>(0.0, 0.0, 1.0, -1.0), path_depth(sample.depth_point));
+    return PathOpaqueOut(color, surface_record(vec3<f32>(0.0, 0.0, 1.0), color.rgb, in.mat, 0.0, 1u), path_depth(sample.depth_point));
 }
 
 struct PathOitOut {
@@ -218,51 +219,15 @@ fn fs_path_oit(in: VsOut, @builtin(front_facing) front: bool) -> PathOitOut {
     return PathOitOut(vec4<f32>(c.rgb * c.a, c.a) * w, c.a, path_depth(sample.depth_point));
 }
 
+// Label placement needs only the alpha of visible mesh fragments. The
+// lighting pass can defer color entirely, leaving its alpha at zero.
+@fragment
+fn fs_label(in: VsOut) -> @location(0) vec4<f32> {
+    return in.color;
+}
+
 @fragment
 fn fs_mask(in: VsOut) -> @location(0) vec2<u32> {
     if (in.color.a <= 0.0) { discard; }
-    let v = select(vec3<f32>(0.0, 0.0, 1.0), -in.view_pos, camera.params.x > 0.5);
-    let n = in.normal_eye / max(length(in.normal_eye), 1e-8);
-    return lit_mask(camera.depth_range, in.clip.z, in.color, in.mat, in.view_pos,
-        select(n, -n, dot(n, v) < 0.0), camera.cue);
-}
-
-// Cartoon meshes have smooth normals and short edges. Evaluate incident light
-// on both sides at the vertices and choose the eye-facing side per fragment.
-// This avoids doing a loop over sources at every supersample and keeps the
-// two sides separate at grazing angles.
-struct CartoonLight {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) front: vec3<f32>,
-    @location(1) back: vec3<f32>,
-    @location(2) facing: f32,
-    @location(3) color: vec4<f32>,
-    @location(4) diffuse: f32,
-    @location(5) eye_z: f32,
-};
-
-@vertex
-fn vs_cartoon_light(v: VsIn) -> CartoonLight {
-    let p = (camera.view * vec4<f32>(v.pos, 1.0)).xyz;
-    let n = (camera.view * vec4<f32>(v.normal, 0.0)).xyz;
-    let eye = select(vec3<f32>(0.0, 0.0, 1.0), -p, camera.params.x > 0.5);
-    var front = vec3<f32>(0.0);
-    var back = vec3<f32>(0.0);
-    for (var i = 0u; i < u32(sources.count.x); i++) {
-        let light = sources.lights[i];
-        let delta = light.center_radius.xyz - p;
-        front += incident(light, delta, n);
-        back += incident(light, delta, -n);
-    }
-    return CartoonLight(camera.proj * vec4<f32>(p, 1.0), front, back, dot(n, eye),
-        unpack_color(v.color), unpack_mat(v.mat).y, p.z);
-}
-
-@fragment
-fn fs_cartoon_light(in: CartoonLight) -> @location(0) vec2<u32> {
-    if (in.color.a <= 0.0) { discard; }
-    var mask = surface_mask(u32(camera.depth_range.z), in.clip.z, in.color, 0u);
-    let flux = select(in.back, in.front, in.facing >= 0.0);
-    mask.y = reflected(in.color, in.diffuse, flux, 1.0 - depth_cue_amount(-in.eye_z, camera.cue));
-    return mask;
+    return surface_mask(u32(camera.depth_range.z), in.clip.z, in.color, u32(camera.depth_range.w));
 }

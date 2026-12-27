@@ -36,11 +36,10 @@ next frame). The menus —
   `<a download>`). **On a compute-capable device (WebGPU/native) this is a full GPU ray trace**
   (ray-traced AO + shadows + Blinn-Phong, all rep types — see the `render/raytrace.rs` bullet),
   **frame-pumped with a "Saving…" overlay so the UI stays responsive** (no freeze); **WebGL2 falls
-  back to a high-res capture of the rasterized view**. With the View-settings **Illumination**
-  slider > 0, the trace is **path-traced GI** (soft sky-dome ambient + indirect colour bleeding, ACES
-  tonemap — see the GI bullet under `render/raytrace.rs`). Separately, pressing **R** in the viewport
-  ray-traces the current view in place (PyMOL-`ray` style; honors AO/shadows + GI) and holds it until
-  the camera moves; see `render/raytrace.rs`.
+  back to a high-res capture of the rasterized view**. The **Indirect light**
+  slider blends ambient light with light reflected by nearby surfaces. Press **R**
+  in the viewport to trace the current view. The ray-traced still remains visible
+  until the camera or scene changes.
 - **Render → Movie…** (native, `FILM_STRIP`) offers explicit **Trajectory** and **Fly around**
   modes. Trajectory selects a visible molecule, inclusive frame range and playback rate;
   Fly around selects camera rotation, duration and zoom. During export, actual completed
@@ -113,7 +112,8 @@ persisted in sessions via `MolSession.name`), **Show periodic box** checkbox (`m
 trajectory), **Delete molecule** (`TRASH`). A **two-row trajectory bar** appears below when
 >1 frame (row 1: play · frame/total · fps · loop · **slider-zoom** toggle (±25-frame window,
 enabled >50 frames) · **step** = playback skip per tick; row 2: first · back · full-width scrub
-slider · forward · last); reps listed (indented) when the molecule caret is open. The
+slider · forward · last); reps listed (indented) when the molecule caret is open. A molecular group has first, previous, slider, next and last controls followed by
+an editable member number. Enter 1 to select the first member. The
 **Load-trajectory** modal's *Last frame* is a **text field** (empty = read to EOF), not a checkbox.
 
 Native file reads and parsing run on workers. Synchronous loads keep the interface
@@ -200,7 +200,9 @@ owns that click; the full window closes with its X button or Escape.
 
 All settings apply to the running session immediately, without saving startup defaults.
 The shared footer contains exactly **Default / Revert / Save** on every tab:
-- **Default** applies factory settings across all sections.
+- **Default** restores factory values on the active tab only. The View popup and
+  full editor reset Camera, Lighting and Scene separately. The Styles and Materials
+  pages reset only the selected style or material preset.
 - **Revert** restores the settings captured when the dialog opened, including distinct
   per-representation and playback values and previously detected bonds. Save does not
   move this baseline. Camera position, orientation, and zoom are not reset.
@@ -214,6 +216,29 @@ apply live. Bond-detection settings re-evaluate loaded connectivity and govern n
 recorded chemical orders and source bonds are preserved. Save failures appear in the editor.
 Saved native defaults persist across restarts; saved browser defaults use localStorage.
 
+Under **Scene lights**, **Main light X** controls the horizontal direction
+of the light that casts shadows. **Main light Y** controls its vertical
+direction. Positive values light the scene from the right and above.
+**Main intensity** adjusts its brightness. **Fill intensity** adjusts the
+light from the opposite side to reveal detail in shadowed areas.
+
+**Ambient occlusion** darkens creases and contacts. It is off by
+default. Select the checkbox to set the strength and radius for the whole scene.
+Strengths from 0 to 1 reduce ambient light. From 1 to 5, occlusion also reduces
+diffuse light from the main and fill lights. Highlights and emission retain their
+intensity. Clearing the checkbox preserves both values and turns off AO for
+all materials.
+Lines, flat outlines and Velvet do not receive AO. The live view
+uses screen-space samples. Ray tracing can also see hidden occluders. At full
+**Indirect light** the tracer replaces ambient light and AO with diffuse bounces.
+
+**By style** assigns Structure to Cartoon and Element to the other styles.
+A representation keeps a different color scheme when switching styles.
+The slider rows align their tracks and editable fields. Use **−** on the left
+to decrease the value and **+** on the right to increase it. Drag the track or
+number to adjust it, or click the number to type a value.
+Narrow panels place labels above the sliders.
+
 **Colors** edits the shared `ColorPreferences`. Common element tiles open a color
 picker; **Other elements…** opens a periodic table with all 118 elements. The next
 section has nine secondary-structure colors: α, 3₁₀ and π helices, β sheet and bridge,
@@ -223,9 +248,8 @@ B-factor and Charge endpoint readouts use the selected representation's atom sel
 Charge also uses its Partial/Formal setting. The **Discrete palette** starts with 18
 colors, supports **Add color** and a **Remove colors...** toggle that shows clickable
 **×** symbols on the swatches, and keeps at least one
-entry. Chain, ResID, ResName, and color-picker presets use this palette. **Reset colors**
-resets only this page's colors. The shared Default / Revert / Save footer retains its
-usual all-settings behavior. Sessions store the active palette independently of saved
+entry. Chain, ResID, ResName, and color-picker presets use this palette. **Default**
+resets only this page's colors. Sessions store the active palette independently of saved
 startup defaults; older sessions without colors keep the active startup preferences.
 All color pickers show the active discrete palette as clickable swatches on the
 right, including element, secondary-structure, gradient, Solid, background,
@@ -292,9 +316,11 @@ via `dnd_hover_payload`/`dnd_release_payload`):
   + six `spin_u32` spinboxes −x/+x/−y/+y/−z/+z (a `DragValue` flanked by `−`/`+` step buttons,
   range 0..=8) giving the image counts along ±a,±b,±c; these
   are render-only so the tab returns a `view_dirty` bool instead of setting `geom_dirty`),
-  **[Visuals]** (Silhouette width and line color, Glow and Emission strengths
-  and their shared custom color). Set a slider to zero to disable the effect.
-  Sessions preserve all three values and the selected colors. The final optional tab is
+  **[Visuals]** (Silhouette width, Glow and Emission strengths). Each row has its
+  own custom color checkbox and swatch. Clear the checkbox to use black for
+  Silhouette or the representation colors for Glow and Emission. The swatch
+  retains the last custom color. Set a slider to zero to disable an effect.
+  Sessions preserve the values, colors and checkbox states. The final optional tab is
   **[Color]** (`draw_color_tab`, **only shown for a color scheme that has options** — gated the same
   way [Periodic] is gated on a box, so today only `Charge`): *partial* / *formal* **radio buttons**
   (`rep.charge_kind`) with an **icon-only ⚡ button right after *Partial*** (tip *"Compute Espaloma

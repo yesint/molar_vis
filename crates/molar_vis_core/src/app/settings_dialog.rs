@@ -293,10 +293,6 @@ fn settings_page_colors(ui: &mut egui::Ui, settings: &mut Settings) {
     );
     ui.add_space(10.0);
     categorical_editor(ui, &mut colors.categorical);
-    ui.add_space(8.0);
-    if ui.button("Reset colors").clicked() {
-        *colors = Default::default();
-    }
 }
 
 fn color_preset_selector(ui: &mut egui::Ui, colors: &mut crate::color::ColorPreferences) {
@@ -442,6 +438,7 @@ fn periodic_table(ui: &mut egui::Ui, colors: &mut crate::color::ColorPreferences
 pub(super) fn settings_page_appearance(ui: &mut egui::Ui, s: &mut Settings) {
     let a = &mut s.appearance;
     egui::Grid::new("set_appearance")
+        .min_row_height(dropdown_height(ui))
         .num_columns(2)
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
@@ -456,7 +453,7 @@ pub(super) fn settings_page_appearance(ui: &mut egui::Ui, s: &mut Settings) {
             ui.end_row();
 
             ui.label("UI font scale");
-            slider_with_edit(ui, &mut a.font_scale, 0.7..=1.6, true);
+            ui.add(ValueSlider::new(&mut a.font_scale, 0.7..=1.6));
             ui.end_row();
 
             let accent_enabled = match a.theme {
@@ -484,6 +481,7 @@ pub(super) fn settings_page_rendering(ui: &mut egui::Ui, s: &mut Settings) {
         _ => "?",
     };
     egui::Grid::new("set_rendering")
+        .min_row_height(dropdown_height(ui))
         .num_columns(2)
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
@@ -547,100 +545,77 @@ pub(super) fn settings_page_view(
                 Projection::Perspective => "Perspective",
                 Projection::Orthographic => "Orthographic",
             };
-            egui::Grid::new("set_view")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Projection");
-                    fixed_combo(ui, "set_proj", [Projection::Orthographic, Projection::Perspective].into_iter().map(proj_label))
-                        .selected_text(proj_label(v.projection))
-                        .show_ui(ui, |ui| {
-                            for p in [Projection::Orthographic, Projection::Perspective] {
-                                ui.selectable_value(&mut v.projection, p, proj_label(p));
-                            }
-                        });
-                    ui.end_row();
-
-                    ui.label("Frame fill").on_hover_text(
-                    "Fraction of the viewport occupied after framing: 0.9 means 90%. Applies on the next zoom-to or Unobstructed View action; does not change the current zoom.",
-                );
-                    slider_with_edit(ui, &mut v.fill, 0.5..=1.0, true);
-                    ui.end_row();
-                });
+            let rows = SliderRows::new(ui, "Projection");
+            rows.control(ui, "Projection", |ui, _| {
+                let modes = [Projection::Orthographic, Projection::Perspective];
+                fixed_combo(ui, "set_proj", modes.into_iter().map(proj_label))
+                    .selected_text(proj_label(v.projection))
+                    .show_ui(ui, |ui| {
+                        for p in modes {
+                            ui.selectable_value(&mut v.projection, p, proj_label(p));
+                        }
+                    });
+            });
+            rows.row(ui, "Frame fill", ValueSlider::new(&mut v.fill, 0.5..=1.0)).on_hover_text(
+                "Fraction of the viewport to fill on the next framing action. The current zoom stays unchanged."
+            );
 
             ui.add_space(8.0);
             ui.checkbox(&mut v.depth_cue.enabled, bold_name(ui, "Depth cue (fog)"));
             let cue_on = v.depth_cue.enabled;
-            egui::Grid::new("set_cue")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.add_enabled(cue_on, egui::Label::new("Falloff"));
-                    ui.add_enabled_ui(cue_on, |ui| {
-                        fixed_combo(ui, "set_cue_mode", CueMode::ALL.iter().map(|mode| mode.label()))
-                            .selected_text(v.depth_cue.mode.label())
-                            .show_ui(ui, |ui| {
-                                for m in CueMode::ALL {
-                                    ui.selectable_value(&mut v.depth_cue.mode, m, m.label());
-                                }
-                            });
-                    });
-                    ui.end_row();
-                    ui.add_enabled(cue_on, egui::Label::new("Strength"));
-                    slider_with_edit(ui, &mut v.depth_cue.strength, 0.0..=1.0, cue_on);
-                    ui.end_row();
-                    ui.add_enabled(cue_on, egui::Label::new("Start"));
-                    slider_with_edit(ui, &mut v.depth_cue.start, 0.0..=1.0, cue_on);
-                    ui.end_row();
+            ui.add_enabled_ui(cue_on, |ui| {
+                rows.control(ui, "Falloff", |ui, _| {
+                    fixed_combo(ui, "set_cue_mode", CueMode::ALL.iter().map(|mode| mode.label()))
+                        .selected_text(v.depth_cue.mode.label())
+                        .show_ui(ui, |ui| {
+                            for m in CueMode::ALL {
+                                ui.selectable_value(&mut v.depth_cue.mode, m, m.label());
+                            }
+                        });
                 });
+                rows.row(ui, "Strength", ValueSlider::new(&mut v.depth_cue.strength, 0.0..=1.0));
+                rows.row(ui, "Start", ValueSlider::new(&mut v.depth_cue.start, 0.0..=1.0));
+            });
         }
         ViewPage::Lighting => {
-            ui.checkbox(&mut v.ao.enabled, bold_name(ui, "Ambient occlusion"));
-            let ao_on = v.ao.enabled;
-            egui::Grid::new("set_ao")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.add_enabled(ao_on, egui::Label::new("Strength"));
-                    slider_with_edit(ui, &mut v.ao.strength, 0.0..=1.0, ao_on);
-                    ui.end_row();
-                    ui.add_enabled(ao_on, egui::Label::new("Radius (nm)"));
-                    slider_with_edit(ui, &mut v.ao.radius, 0.05..=1.5, ao_on);
-                    ui.end_row();
-                });
+            ui.label(bold_name(ui, "Scene lights"));
+            let rig = &mut v.lighting;
+            let rows = SliderRows::new(ui, "Main intensity");
+            for (label, value, range, help) in [
+                ("Main light X", &mut rig.key_x, -2.0..=2.0,
+                    "Negative values light the scene from the left. Positive values light it from the right."),
+                ("Main light Y", &mut rig.key_y, -2.0..=2.0,
+                    "Negative values light the scene from below. Positive values light it from above."),
+                ("Main intensity", &mut rig.intensity, 0.0..=2.0,
+                    "Adjust the brightness of the main light. This light casts shadows."),
+                ("Fill intensity", &mut rig.fill, 0.0..=1.0,
+                    "Adjust the light from the opposite side to reveal detail in shadowed areas."),
+            ] {
+                rows.row_with_tooltip(ui, label, ValueSlider::new(value, range), help);
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut v.ao.enabled, bold_name(ui, "Ambient occlusion"))
+                .on_hover_text("Darkens creases and contacts on shaded opaque surfaces.");
+            ui.add_enabled_ui(v.ao.enabled, |ui| {
+                rows.row_with_tooltip(ui, "Strength", ValueSlider::new(&mut v.ao.strength, 0.0..=Ao::MAX_STRENGTH),
+                    "Up to 1, occlusion reduces ambient light. Higher values also reduce diffuse light from the main and fill lights at contacts.");
+                rows.row(ui, "Radius (nm)", ValueSlider::new(&mut v.ao.radius, 0.05..=1.5));
+            });
 
             ui.add_space(8.0);
             ui.checkbox(&mut v.shadow.enabled, bold_name(ui, "Cast shadows"));
-            let sh_on = v.shadow.enabled;
-            egui::Grid::new("set_shadow")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.add_enabled(sh_on, egui::Label::new("Strength"));
-                    slider_with_edit(ui, &mut v.shadow.strength, 0.0..=1.0, sh_on);
-                    ui.end_row();
-                });
-
-            ui.add_enabled_ui(sh_on, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Softness");
-                    slider_with_edit(
-                        ui,
-                        &mut v.shadow.softness,
-                        crate::camera::Shadow::MIN_SOFTNESS..=1.0,
-                        true,
-                    );
-                });
+            ui.add_enabled_ui(v.shadow.enabled, |ui| {
+                rows.row(ui, "Strength", ValueSlider::new(&mut v.shadow.strength, 0.0..=1.0));
+                rows.row(ui, "Softness", ValueSlider::new(&mut v.shadow.softness, crate::camera::Shadow::MIN_SOFTNESS..=1.0));
             });
             ui.add_space(8.0);
-            ui.label(bold_name(ui, "Ray tracing")).on_hover_text(if ray_supported { "Press R in the viewport to ray-trace the view." } else { "Ray tracing is unavailable on this device." });
+            ui.label(bold_name(ui, "Ray tracing"));
             ui.add_enabled_ui(ray_supported, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Illumination");
-                    slider_with_edit(ui, &mut v.gi, 0.0..=1.0, true);
-                });
-            });
-
+                rows.row_with_tooltip(ui, "Indirect light", ValueSlider::new(&mut v.gi, 0.0..=1.0),
+                    "Only ray-traced images show indirect light. Press R in the viewport to render.\n\n\
+                     At 0, the renderer uses ambient light and the current occlusion settings. \
+                     At 1, it uses light reflected by nearby surfaces.");
+            }).response.on_disabled_hover_text("Ray tracing is unavailable on this device.");
         }
         ViewPage::Scene => {
             ui.label(bold_name(ui, "Background"));
@@ -675,6 +650,7 @@ pub(super) fn settings_page_view(
 pub(super) fn settings_page_reps(ui: &mut egui::Ui, s: &mut Settings) {
     let r = &mut s.reps;
     egui::Grid::new("set_reps")
+        .min_row_height(dropdown_height(ui))
         .num_columns(2)
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
@@ -689,11 +665,14 @@ pub(super) fn settings_page_reps(ui: &mut egui::Ui, s: &mut Settings) {
             ui.end_row();
 
             ui.label("Color");
-            fixed_combo(ui, "set_rep_color", ColorMethod::ALL.iter().map(|method| method.label()))
-                .selected_text(r.color.label())
+            let by_style = format!("By style ({})", r.kind.default_color().label());
+            fixed_combo(ui, "set_rep_color", std::iter::once(by_style.as_str())
+                .chain(ColorMethod::ALL.iter().map(|method| method.label())))
+                .selected_text(r.color.map(ColorMethod::label).unwrap_or(&by_style))
                 .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut r.color, None, &by_style);
                     for c in ColorMethod::ALL {
-                        ui.selectable_value(&mut r.color, c, c.label());
+                        ui.selectable_value(&mut r.color, Some(c), c.label());
                     }
                 });
             ui.end_row();
@@ -715,21 +694,14 @@ pub(super) fn settings_page_reps(ui: &mut egui::Ui, s: &mut Settings) {
 pub(super) fn settings_page_behavior(ui: &mut egui::Ui, s: &mut Settings) {
     let b = &mut s.behavior;
     ui.label(bold_name(ui, "Mouse"));
-    egui::Grid::new("set_behavior_mouse")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Orbit sensitivity");
-            slider_with_edit(ui, &mut b.orbit_sensitivity, 0.2..=3.0, true);
-            ui.end_row();
-            ui.label("Roll sensitivity");
-            slider_with_edit(ui, &mut b.roll_sensitivity, 0.2..=3.0, true);
-            ui.end_row();
-        });
+    let rows = SliderRows::new(ui, "Search cutoff (nm)");
+    rows.row(ui, "Orbit sensitivity", ValueSlider::new(&mut b.orbit_sensitivity, 0.2..=3.0));
+    rows.row(ui, "Roll sensitivity", ValueSlider::new(&mut b.roll_sensitivity, 0.2..=3.0));
 
     ui.add_space(8.0);
     ui.label(bold_name(ui, "Picking"));
     egui::Grid::new("set_behavior_pick")
+        .min_row_height(dropdown_height(ui))
         .num_columns(2)
         .spacing([16.0, 8.0])
         .show(ui, |ui| {
@@ -758,37 +730,17 @@ pub(super) fn settings_page_behavior(ui: &mut egui::Ui, s: &mut Settings) {
         });
     ui.add_space(8.0);
     ui.label(bold_name(ui, "Trajectory playback"));
-    egui::Grid::new("set_behavior_traj")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("Trajectory FPS");
-            slider_with_edit(ui, &mut b.traj_fps, 1.0..=60.0, true);
-            ui.end_row();
-            ui.label("Loop playback");
-            let mut looping = b.loop_mode == LoopMode::Loop;
-            if ui.checkbox(&mut looping, "").changed() {
-                b.loop_mode = if looping { LoopMode::Loop } else { LoopMode::Once };
-            }
-            ui.end_row();
-        });
+    rows.row(ui, "Trajectory FPS", ValueSlider::new(&mut b.traj_fps, 1.0..=60.0));
+    let mut looping = b.loop_mode == LoopMode::Loop;
+    if ui.checkbox(&mut looping, "Loop playback").changed() {
+        b.loop_mode = if looping { LoopMode::Loop } else { LoopMode::Once };
+    }
 
     ui.add_space(8.0);
     ui.label(bold_name(ui, "Bond detection"));
-    egui::Grid::new("set_behavior_bonds")
-        .num_columns(2)
-        .spacing([16.0, 8.0])
-        .show(ui, |ui| {
-            ui.label("VDW factor");
-            slider_with_edit(ui, &mut b.bond_factor, 0.3..=1.0, true);
-            ui.end_row();
-            ui.label("Search cutoff (nm)");
-            slider_with_edit(ui, &mut b.bond_search_cutoff, 0.1..=0.5, true);
-            ui.end_row();
-            ui.label("Min distance (nm)");
-            slider_with_edit(ui, &mut b.bond_min_dist, 0.0..=0.1, true);
-            ui.end_row();
-        });
+    rows.row(ui, "VDW factor", ValueSlider::new(&mut b.bond_factor, 0.3..=1.0));
+    rows.row(ui, "Search cutoff (nm)", ValueSlider::new(&mut b.bond_search_cutoff, 0.1..=0.5));
+    rows.row(ui, "Min distance (nm)", ValueSlider::new(&mut b.bond_min_dist, 0.0..=0.1));
     ui.checkbox(&mut b.bond_search_periodic, "Periodic search (bonds across box faces)")
         .on_hover_text(
             "Minimum-image bond search: also finds covalent bonds that cross a box face in a \
@@ -901,7 +853,9 @@ fn settings_layout(
     content: impl FnOnce(&mut egui::Ui, SettingsPage),
 ) {
     if popup {
-        ui.set_width(300.0);
+        let width = (300.0 * ui.text_style_height(&egui::TextStyle::Body) / 20.0)
+            .clamp(320.0, 480.0).min((ui.ctx().content_rect().width() - 24.0).max(200.0));
+        ui.set_width(width);
         // Fit the popup to its contents unless the screen leaves too little
         // room for the controls and the fixed row of buttons below them.
         let available = ui.ctx().content_rect().bottom() - ui.cursor().top();
@@ -979,16 +933,13 @@ impl App {
     /// Apply runtime settings without writing startup defaults.
     fn apply_live_settings(
         &mut self,
+        previous: &Settings,
         next: Settings,
         ctx: &egui::Context,
         frame: &mut eframe::Frame,
         redetect: bool,
-        force: bool,
     ) -> Result<(), String> {
-        let previous = self.settings.clone();
-        let detected = if redetect
-            && (force || previous.behavior.bond_params() != next.behavior.bond_params())
-        {
+        let detected = if redetect && previous.behavior.bond_params() != next.behavior.bond_params() {
             Some(
                 self.scene
                     .molecules
@@ -1004,11 +955,6 @@ impl App {
                 mol.set_detected_bonds(bonds);
             }
         }
-        let mut previous_geometry = previous.reps.clone();
-        previous_geometry.material = next.reps.material;
-        previous_geometry.materials = next.reps.materials.clone();
-        let reps_changed = force || previous_geometry != next.reps;
-        let preferences = std::sync::Arc::new(next.colors.clone());
         if previous.appearance != next.appearance {
             crate::theme::apply(ctx, &next.appearance);
         }
@@ -1020,52 +966,8 @@ impl App {
         next.view.seed_camera(&mut self.camera);
         self.pick_mode = next.behavior.pick_mode;
         self.selection_mode = next.behavior.selection_mode;
-        for mol in &mut self.scene.molecules {
-            if force || previous.behavior.traj_fps != next.behavior.traj_fps {
-                mol.trajectory.speed_fps = next.behavior.traj_fps;
-            }
-            if force || previous.behavior.loop_mode != next.behavior.loop_mode {
-                mol.trajectory.loop_mode = next.behavior.loop_mode;
-            }
-            for rep in &mut mol.reps {
-                if rep.color_preferences != preferences {
-                    rep.color_preferences = preferences.clone();
-                    rep.geom_dirty = true;
-                    mol.hover_detail_dirty = true;
-                }
-                if force || previous.reps.kind != next.reps.kind {
-                    rep.set_style(next.reps.style_params(next.reps.kind));
-                    if force { rep.inactive_styles = Default::default(); }
-                }
-                if force || previous.reps.color != next.reps.color {
-                    rep.color = next.reps.color;
-                }
-                if force || previous.reps.material != next.reps.material {
-                    rep.set_material(next.reps.material_for(next.reps.material).with_effects_from(rep.material));
-                }
-                if force || previous.reps.style_params(rep.kind) != next.reps.style_params(rep.kind) {
-                    rep.params = next.reps.style_params(rep.kind);
-                }
-                if previous.reps.materials != next.reps.materials {
-                    rep.set_material(next.reps.material_for(rep.material.preset()).with_effects_from(rep.material));
-                }
-                if force || previous.reps.ss_algo != next.reps.ss_algo { rep.ss_algo = next.reps.ss_algo; }
-                if force || previous.reps.selection != next.reps.selection {
-                    rep.sel_text = next.reps.selection.clone();
-                    rep.expr = None;
-                    rep.sel_dirty = true;
-                }
-                if reps_changed
-                    || previous.behavior.dashed_pbc_bonds != next.behavior.dashed_pbc_bonds
-                {
-                    rep.geom_dirty = true;
-                }
-            }
-        }
+        apply_scene_preferences(&mut self.scene, previous, &next);
         set_color_picker_palette(ctx, next.colors.discrete_palette());
-        if let RepParams::Interactions { settings } = next.reps.style_params(RepKind::Interactions) {
-            self.scene.interaction_settings = settings;
-        }
         self.settings = next;
         self.rep_defaults = Self::effective_rep_defaults(&self.settings);
         self.last_render_camera = None;
@@ -1083,7 +985,6 @@ impl App {
         let before = current.clone();
         let popup_was_open = dialog.child_popup_open || egui::Popup::is_any_open(ctx);
         let mut close = false;
-        let mut factory = false;
         let mut revert = false;
         let mut save = false;
         let screen = ctx.content_rect();
@@ -1158,11 +1059,10 @@ impl App {
             ui.horizontal(|ui| {
                 if ui
                     .button("Default")
-                    .on_hover_text("Apply factory defaults to all settings")
+                    .on_hover_text("Restore factory settings for the active tab only")
                     .clicked()
                 {
-                    current = Settings::default();
-                    factory = true;
+                    dialog.reset_active_page(&mut current);
                 }
                 if ui
                     .button("Revert")
@@ -1202,14 +1102,13 @@ impl App {
         {
             close = true;
         }
-        if factory || current != before {
-            dialog.reps_changed |= factory || current.reps != before.reps;
-            dialog.playback_changed |= factory
-                || current.behavior.traj_fps != before.behavior.traj_fps
+        if current != before {
+            dialog.reps_changed |= current.reps != before.reps;
+            dialog.playback_changed |= current.behavior.traj_fps != before.behavior.traj_fps
                 || current.behavior.loop_mode != before.behavior.loop_mode;
             dialog.bonds_changed |=
-                factory || current.behavior.bond_params() != before.behavior.bond_params();
-            match self.apply_live_settings(current.clone(), ctx, frame, !revert, factory) {
+                current.behavior.bond_params() != before.behavior.bond_params();
+            match self.apply_live_settings(&before, current, ctx, frame, !revert) {
                 Ok(()) => dialog.save_error = None,
                 Err(error) => {
                     dialog.save_error = Some(error.clone());
@@ -1245,7 +1144,133 @@ impl App {
     }
 }
 
+/// Only propagate edited controls. A molecule can have different styles,
+/// selections, palettes and playback settings from the startup defaults.
+fn apply_scene_preferences(scene: &mut Scene, previous: &Settings, next: &Settings) {
+    let (old, new) = (&previous.reps, &next.reps);
+    let (before, after) = (&previous.behavior, &next.behavior);
+    let palette = (previous.colors != next.colors).then(|| std::sync::Arc::new(next.colors.clone()));
+    let dashed_changed = before.dashed_pbc_bonds != after.dashed_pbc_bonds;
+    let edit_reps = old != new || palette.is_some() || dashed_changed;
+    if !edit_reps && before.traj_fps == after.traj_fps && before.loop_mode == after.loop_mode {
+        return;
+    }
+    let interactions = new.style_params(RepKind::Interactions);
+    if old.style_params(RepKind::Interactions) != interactions {
+        if let RepParams::Interactions { settings } = interactions {
+            scene.interaction_settings = settings;
+        }
+    }
+    for mol in &mut scene.molecules {
+        if before.traj_fps != after.traj_fps {
+            mol.trajectory.speed_fps = after.traj_fps;
+        }
+        if before.loop_mode != after.loop_mode {
+            mol.trajectory.loop_mode = after.loop_mode;
+        }
+        if !edit_reps { continue; }
+        for rep in &mut mol.reps {
+            if let Some(colors) = &palette {
+                rep.color_preferences = colors.clone();
+                mol.hover_detail_dirty = true;
+                rep.geom_dirty = true;
+            }
+            if old.kind != new.kind {
+                rep.set_style(new.style_params(new.kind));
+            }
+            if old.color != new.color {
+                rep.color = new.color.unwrap_or_else(|| rep.kind.default_color());
+                rep.geom_dirty = true;
+            }
+            let preset = rep.material.preset();
+            if old.material != new.material {
+                rep.set_material(new.material_for(new.material).with_effects_from(rep.material));
+            } else if old.material_for(preset) != new.material_for(preset) {
+                rep.set_material(new.material_for(preset).with_effects_from(rep.material));
+            }
+            if old.style_params(rep.kind) != new.style_params(rep.kind) {
+                rep.params = new.style_params(rep.kind);
+                rep.geom_dirty = true;
+            }
+            if old.ss_algo != new.ss_algo && (rep.kind == RepKind::Cartoon || rep.color == ColorMethod::SecStruct) {
+                rep.ss_algo = new.ss_algo;
+                rep.geom_dirty = true;
+            }
+            if old.selection != new.selection {
+                rep.sel_text.clone_from(&new.selection);
+                rep.expr = None;
+                rep.sel_dirty = true;
+                rep.geom_dirty = true;
+            }
+            rep.geom_dirty |= dashed_changed;
+        }
+    }
+}
+
 impl SettingsDialog {
+    /// Match the controls on screen, including fields stored outside their page.
+    fn reset_active_page(&self, current: &mut Settings) {
+        let defaults = Settings::default();
+        match self.tab {
+            SettingsPage::Appearance => current.appearance = defaults.appearance,
+            SettingsPage::Rendering => {
+                current.rendering = defaults.rendering;
+                current.behavior.dashed_pbc_bonds = defaults.behavior.dashed_pbc_bonds;
+            }
+            SettingsPage::View => {
+                let view = &mut current.view;
+                let factory = defaults.view;
+                match self.view_page {
+                    ViewPage::Camera => {
+                        view.projection = factory.projection;
+                        view.fill = factory.fill;
+                        view.depth_cue = factory.depth_cue;
+                    }
+                    ViewPage::Lighting => {
+                        view.lighting = factory.lighting;
+                        view.ao = factory.ao;
+                        view.shadow = factory.shadow;
+                        view.gi = factory.gi;
+                    }
+                    ViewPage::Scene => {
+                        view.background = factory.background;
+                        view.axes_on = factory.axes_on;
+                        view.axes_corner = factory.axes_corner;
+                    }
+                }
+            }
+            SettingsPage::Representations => {
+                current.reps.kind = defaults.reps.kind;
+                current.reps.color = defaults.reps.color;
+                current.reps.material = defaults.reps.material;
+                current.reps.selection = defaults.reps.selection;
+            }
+            SettingsPage::Styles | SettingsPage::Interactions => {
+                let kind = if self.tab == SettingsPage::Interactions {
+                    RepKind::Interactions
+                } else {
+                    self.style_page
+                };
+                current.reps.styles.retain(|p| p.kind() != kind);
+                match kind {
+                    RepKind::Surface => current.reps.surface_quality = defaults.reps.surface_quality,
+                    RepKind::Cartoon => current.reps.ss_algo = defaults.reps.ss_algo,
+                    _ => {}
+                }
+            }
+            SettingsPage::Materials => {
+                current.reps.materials.retain(|m| m.preset() != self.material_page);
+            }
+            SettingsPage::Colors => current.colors = defaults.colors,
+            SettingsPage::Behavior => {
+                current.behavior = crate::settings::BehaviorSettings {
+                    dashed_pbc_bonds: current.behavior.dashed_pbc_bonds,
+                    ..defaults.behavior
+                };
+            }
+        }
+    }
+
     fn capture(current: Settings, scene: &Scene, tab: SettingsPage) -> Self {
         let style_page = current.reps.kind;
         let material_page = current.reps.material.preset();
@@ -1340,6 +1365,100 @@ mod live_settings_tests {
             &crate::settings::RepDefaults::default(),
         );
         scene
+    }
+
+    #[test]
+    fn lighting_default_preserves_scene_and_unrelated_view_controls() {
+        let mut scene = scene();
+        let mol = &mut scene.molecules[0];
+        mol.reps[0].set_style(RepParams::for_kind(RepKind::Cartoon));
+        mol.reps[0].sel_text = "name CA".into();
+        mol.reps.push(Representation::new(RepKind::Vdw));
+        mol.trajectory.speed_fps = 37.0;
+        for rep in &mut mol.reps {
+            rep.sel_dirty = false;
+            rep.geom_dirty = false;
+        }
+        let reps: Vec<_> = mol.reps.iter().map(crate::history::RepState::capture).collect();
+        scene.interaction_settings.line_width = 8.0;
+        let mut before = Settings::default();
+        before.view.projection = Projection::Perspective;
+        before.view.axes_on = true;
+        before.view.background.kind = BgKind::Transparent;
+        before.reps.selection = "name C".into();
+        before.behavior.orbit_sensitivity = 2.0;
+        let expected = before.clone();
+        before.view.lighting.fill = 0.8;
+        before.view.shadow.enabled = true;
+        before.view.ao.enabled = true;
+        before.view.gi = 0.7;
+        for popup in [true, false] {
+            let mut dialog = SettingsDialog::capture(before.clone(), &scene, SettingsPage::View);
+            dialog.popup = popup;
+            dialog.view_page = ViewPage::Lighting;
+            let mut after = before.clone();
+            dialog.reset_active_page(&mut after);
+            assert_eq!(after, expected);
+            apply_scene_preferences(&mut scene, &before, &after);
+            let mol = &scene.molecules[0];
+            assert_eq!(mol.trajectory.speed_fps, 37.0);
+            assert_eq!(scene.interaction_settings.line_width, 8.0);
+            assert!(mol.reps.iter().all(|rep| !rep.sel_dirty && !rep.geom_dirty));
+            assert!(mol.reps.iter().map(crate::history::RepState::capture).eq(reps.iter().cloned()));
+        }
+    }
+
+    #[test]
+    fn default_respects_subpages_and_separate_preset_editors() {
+        let mut s = Settings::default();
+        s.view.gi = 0.8;
+        s.view.fill = 0.7;
+        s.view.axes_on = true;
+        s.reps.kind = RepKind::Cartoon;
+        s.reps.selection = "resid 10:20".into();
+        s.reps.surface_quality = 1;
+        s.reps.styles = vec![RepParams::Vdw { scale: 1.4 }, RepParams::for_kind(RepKind::Interactions)];
+        s.reps.materials = vec![Material::Glass, Material::Opaque];
+        s.behavior.dashed_pbc_bonds = false;
+        s.behavior.traj_fps = 28.0;
+        s.rendering.ssaa = 4;
+        let mut dialog = SettingsDialog::capture(s.clone(), &Scene::default(), SettingsPage::View);
+        dialog.view_page = ViewPage::Scene;
+        dialog.reset_active_page(&mut s);
+        assert!(!s.view.axes_on);
+        assert_eq!(s.view.fill, 0.7);
+        dialog.view_page = ViewPage::Camera;
+        dialog.reset_active_page(&mut s);
+        assert_eq!(s.view.fill, 0.9);
+        assert_eq!(s.view.gi, 0.8);
+        dialog.tab = SettingsPage::Behavior;
+        dialog.reset_active_page(&mut s);
+        assert!(!s.behavior.dashed_pbc_bonds);
+        assert_eq!(s.behavior.traj_fps, 15.0);
+        dialog.tab = SettingsPage::Rendering;
+        dialog.reset_active_page(&mut s);
+        assert!(s.behavior.dashed_pbc_bonds);
+        assert_eq!(s.rendering.ssaa, 2);
+        dialog.tab = SettingsPage::Styles;
+        dialog.style_page = RepKind::Surface;
+        dialog.reset_active_page(&mut s);
+        assert_eq!(s.reps.surface_quality, 2);
+        assert_eq!(s.reps.styles.len(), 2);
+        dialog.tab = SettingsPage::Materials;
+        dialog.material_page = Material::Glass;
+        dialog.reset_active_page(&mut s);
+        assert_eq!(s.reps.materials, vec![Material::Opaque]);
+        dialog.tab = SettingsPage::Interactions;
+        dialog.reset_active_page(&mut s);
+        assert_eq!(s.reps.styles, vec![RepParams::Vdw { scale: 1.4 }]);
+        assert_eq!(s.reps.kind, RepKind::Cartoon);
+        assert_eq!(s.reps.selection, "resid 10:20");
+        dialog.tab = SettingsPage::Representations;
+        dialog.reset_active_page(&mut s);
+        assert_eq!(s.reps.kind, RepKind::Lines);
+        assert_eq!(s.reps.selection, "all");
+        assert_eq!(s.reps.styles.len(), 1);
+        assert_eq!(s.reps.materials.len(), 1);
     }
 
     #[test]
@@ -1492,13 +1611,9 @@ pub(super) fn settings_page_styles(
         ui.spacing_mut().item_spacing.x = 16.0;
         ui.vertical(|ui| {
             ui.set_max_width(controls_width);
-            ui.spacing_mut().slider_width = 100.0;
             super::rep_panel::draw_style_options(ui, &mut params);
             if *selected == RepKind::Cartoon {
-                ui.horizontal(|ui| {
-                    ui.label("SS algorithm").on_hover_text(
-                        "Algorithm used to assign the helix, sheet, and coil geometry.",
-                    );
+                SliderRows::new(ui, "Ribbon thickness (nm)").control(ui, "SS algorithm", |ui, _| {
                     fixed_combo(ui, "settings_ss", ["DSSP", "DSSP (gmx)", "dss (PyMOL)"].into_iter())
                         .selected_text(match s.reps.ss_algo {
                             SsAlgorithm::Dssp => "DSSP",
@@ -1515,16 +1630,6 @@ pub(super) fn settings_page_styles(
                             }
                         });
                 });
-            }
-            if ui
-                .button("Reset style")
-                .on_hover_text("Restore this style's factory options")
-                .clicked()
-            {
-                params = RepParams::for_kind(*selected);
-                if *selected == RepKind::Cartoon {
-                    s.reps.ss_algo = SsAlgorithm::default();
-                }
             }
         });
         if let Some(preview) = preview {
@@ -1559,74 +1664,45 @@ pub(super) fn settings_page_materials(
     ui.add_space(8.0);
     let mut options = s.reps.material_for(*selected).options();
     let before = options;
-    let mut reset = false;
     let controls_width = (ui.available_width() - PREVIEW_SIZE - 16.0).max(0.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 16.0;
         ui.vertical(|ui| {
             ui.set_max_width(controls_width);
-            egui::Grid::new("material_options")
-                .num_columns(2)
-                .spacing([16.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label("Opacity")
-                        .on_hover_text("0 is invisible; 1 is fully opaque.");
-                    slider_with_edit(ui, &mut options.opacity, 0.0..=1.0, true);
-                    ui.end_row();
-                    if *selected == Material::Velvet {
-                        ui.label("Edge softness")
-                            .on_hover_text("Strength of the soft, tinted lighting near the silhouette.");
-                        slider_with_edit(ui, &mut options.hairiness, 0.0..=1.0, true);
-                        ui.end_row();
+            let rows = SliderRows::new(ui, "Contour strength");
+            rows.row(ui, "Opacity", ValueSlider::new(&mut options.opacity, 0.0..=1.0))
+                .on_hover_text("0 is invisible. 1 is fully opaque.");
+            if *selected == Material::Velvet {
+                rows.row(ui, "Edge softness", ValueSlider::new(&mut options.hairiness, 0.0..=1.0))
+                    .on_hover_text("Strength of the soft, tinted lighting near the silhouette.");
+            }
+            if *selected == Material::FlatOutline {
+                rows.row(ui, "Contour width", ValueSlider::new(&mut options.outline_width, 0.05..=1.0));
+                rows.row(ui, "Contour strength", ValueSlider::new(&mut options.outline, 0.0..=1.0));
+            } else {
+                rows.row(ui, "Ambient", ValueSlider::new(&mut options.ambient, 0.0..=1.0))
+                    .on_hover_text("Ambient light reflected by this material.");
+                rows.row(ui, "Diffuse", ValueSlider::new(&mut options.diffuse, 0.0..=1.0))
+                    .on_hover_text("Strength of the light falling on the surface.");
+                let specular = if *selected == Material::Velvet { "Sheen" } else { "Specular" };
+                rows.row(ui, specular, ValueSlider::new(&mut options.specular, 0.0..=1.0))
+                    .on_hover_text("Strength of surface highlights.");
+                let surface = if matches!(*selected, Material::MolecularNodes | Material::Velvet) {
+                    "Roughness"
+                } else {
+                    "Shininess"
+                };
+                rows.row(ui, surface, ValueSlider::new(&mut options.shininess, 0.0..=1.0));
+                if *selected == Material::AoEdgy {
+                    let mut outline = options.outline > 0.5;
+                    if ui.checkbox(&mut outline, "Outline").changed() {
+                        options.outline = if outline { 0.7 } else { 0.0 };
                     }
-                    if *selected == Material::FlatOutline {
-                        ui.label("Contour width");
-                        slider_with_edit(ui, &mut options.outline_width, 0.05..=1.0, true);
-                        ui.end_row();
-                        ui.label("Contour strength");
-                        slider_with_edit(ui, &mut options.outline, 0.0..=1.0, true);
-                        ui.end_row();
-                    } else {
-                        ui.label("Ambient")
-                            .on_hover_text("Unlit fill contribution.");
-                        slider_with_edit(ui, &mut options.ambient, 0.0..=1.0, true);
-                        ui.end_row();
-                        ui.label("Diffuse")
-                            .on_hover_text("Strength of the light falling on the surface.");
-                        slider_with_edit(ui, &mut options.diffuse, 0.0..=1.0, true);
-                        ui.end_row();
-                        ui.label(if *selected == Material::Velvet { "Sheen" } else { "Specular" })
-                            .on_hover_text("Strength of surface highlights.");
-                        slider_with_edit(ui, &mut options.specular, 0.0..=1.0, true);
-                        ui.end_row();
-                        ui.label(if matches!(*selected, Material::MolecularNodes | Material::Velvet) {
-                            "Roughness"
-                        } else {
-                            "Shininess"
-                        });
-                        slider_with_edit(ui, &mut options.shininess, 0.0..=1.0, true);
-                        ui.end_row();
-                        if *selected == Material::AoEdgy {
-                            ui.label("Outline");
-                            let mut outline = options.outline > 0.5;
-                            if ui.checkbox(&mut outline, "").changed() {
-                                options.outline = if outline { 0.7 } else { 0.0 };
-                            }
-                            ui.end_row();
-                        }
-                    }
-                });
-            reset = ui
-                .button("Reset material")
-                .on_hover_text("Restore this material's factory shader options")
-                .clicked();
+                }
+            }
         });
         ui.vertical(|ui| {
-            let material = if reset {
-                *selected
-            } else {
-                selected.with_options(options)
-            };
+            let material = selected.with_options(options);
             if let Some(preview) = preview {
                 preview.show(ui, RepParams::Vdw { scale: 1.0 }, material, s.reps.ss_algo);
             } else {
@@ -1634,9 +1710,7 @@ pub(super) fn settings_page_materials(
             }
         });
     });
-    if reset {
-        s.reps.materials.retain(|m| m.preset() != *selected);
-    } else if options != before {
+    if options != before {
         s.reps.materials.retain(|m| m.preset() != *selected);
         s.reps.materials.push(selected.with_options(options));
     }
@@ -1648,6 +1722,7 @@ fn settings_interaction_options(
 ) {
     fn section(
         ui: &mut egui::Ui,
+        rows: SliderRows,
         title: &str,
         enabled: &mut bool,
         color: &mut [u8; 4],
@@ -1660,11 +1735,9 @@ fn settings_interaction_options(
                 let swatch = swatch_button(ui, *color, egui::vec2(32.0, dropdown_height(ui)));
                 color_popup(&swatch, color, None);
             });
-            egui::Grid::new("parameters").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+            ui.add_enabled_ui(*enabled, |ui| {
                 for (label, value, range) in fields {
-                    ui.add_enabled(*enabled, egui::Label::new(*label));
-                    slider_with_edit(ui, value, range.clone(), *enabled);
-                    ui.end_row();
+                    rows.row(ui, label, ValueSlider::new(*value, range.clone()));
                 }
             });
         });
@@ -1673,33 +1746,31 @@ fn settings_interaction_options(
         .on_hover_text("Render all enabled interaction types as glowing helices in their configured colors, brightest at the bond center.");
     ui.add_enabled(s.glowing_path, egui::Checkbox::new(&mut s.animate_glowing_path, "Animate glowing paths"))
         .on_hover_text("Rotate helices around their axes once every 2 seconds, keeping six turns per bond.");
-    egui::Grid::new("interaction_rendering").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
-        ui.label(if s.glowing_path { "Tube width" } else { "Line width (px)" })
-            .on_hover_text("Controls the core and halo thickness of glowing tubes; 3 is the default. Dashed-line width is in pixels.");
-        slider_with_edit(ui, &mut s.line_width, 1.0..=20.0, true);
-        ui.end_row();
-    });
-    section(ui, "H-bonds", &mut s.hbonds, &mut s.colors[0], &mut [
+    let rows = SliderRows::new(ui, "Donor–acceptor distance (nm)");
+    let label = if s.glowing_path { "Tube width" } else { "Line width (px)" };
+    rows.row(ui, label, ValueSlider::new(&mut s.line_width, 1.0..=20.0))
+        .on_hover_text("Controls the core and halo thickness of glowing tubes. Dashed-line width is in pixels.");
+    section(ui, rows, "H-bonds", &mut s.hbonds, &mut s.colors[0], &mut [
         ("Donor–acceptor distance (nm)", &mut s.hbond_dist, 0.25..=0.5),
         ("Distance with H (nm)", &mut s.hbond_dist_h, 0.25..=0.5),
         ("Minimum D–H···A angle (deg)", &mut s.hbond_angle, 90.0..=180.0),
     ]);
-    section(ui, "Hydrophobic", &mut s.hydrophobic, &mut s.colors[1], &mut [
+    section(ui, rows, "Hydrophobic", &mut s.hydrophobic, &mut s.colors[1], &mut [
         ("Maximum C···C distance (nm)", &mut s.hydrophobic_dist, 0.3..=0.55),
     ]);
-    section(ui, "Salt bridges", &mut s.salt_bridges, &mut s.colors[2], &mut [
+    section(ui, rows, "Salt bridges", &mut s.salt_bridges, &mut s.colors[2], &mut [
         ("Charge-centre distance (nm)", &mut s.salt_bridge_dist, 0.3..=0.7),
     ]);
-    section(ui, "π stacking", &mut s.pi_stacking, &mut s.colors[3], &mut [
+    section(ui, rows, "π stacking", &mut s.pi_stacking, &mut s.colors[3], &mut [
         ("Ring-centre distance (nm)", &mut s.pi_stacking_dist, 0.3..=0.8),
         ("Plane angle tolerance (deg)", &mut s.pi_stacking_angle, 0.0..=90.0),
         ("Maximum offset (nm)", &mut s.pi_stacking_offset, 0.0..=0.5),
     ]);
-    section(ui, "π cation", &mut s.pi_cation, &mut s.colors[4], &mut [
+    section(ui, rows, "π cation", &mut s.pi_cation, &mut s.colors[4], &mut [
         ("Ring–cation distance (nm)", &mut s.pi_cation_dist, 0.3..=0.8),
         ("Offset from ring axis (nm)", &mut s.pi_cation_offset, 0.0..=0.5),
     ]);
-    section(ui, "Halogen bonds", &mut s.halogen, &mut s.colors[5], &mut [
+    section(ui, rows, "Halogen bonds", &mut s.halogen, &mut s.colors[5], &mut [
         ("X···acceptor distance (nm)", &mut s.halogen_dist, 0.25..=0.5),
         ("Minimum C–X···A angle (deg)", &mut s.halogen_angle, 90.0..=180.0),
     ]);
@@ -1711,18 +1782,67 @@ fn settings_page_interactions(ui: &mut egui::Ui, s: &mut Settings) {
     if let RepParams::Interactions { settings } = &mut params {
         settings_interaction_options(ui, settings);
     }
-    if ui.button("Reset interactions").on_hover_text("Restore factory interaction defaults").clicked() {
-        params = RepParams::for_kind(RepKind::Interactions);
-    }
     if params != before {
         s.reps.styles.retain(|params| params.kind() != RepKind::Interactions);
         s.reps.styles.push(params);
     }
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod control_captures;
+
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    #[test]
+    fn indirect_light_help_only_appears_on_hover() {
+        for (supported, over_rail) in [(true, false), (true, true), (false, false)] {
+            let help = if supported { "Press R" } else { "Ray tracing is unavailable" };
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx, &Default::default());
+            let mut view = crate::settings::ViewDefaults::default();
+            let mut frame = |time, events| {
+                ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |ui| {
+                    ui.set_width(340.0);
+                    settings_page_view(ui, &mut view, &mut ViewPage::Lighting, supported, None, &[]);
+                })
+            };
+            let shows_help = |output: &egui::FullOutput| output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(help))
+            });
+            let initial = frame(0.0, vec![]);
+            assert!(!shows_help(&initial));
+            let label = initial.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Indirect light" =>
+                    Some(t.visual_bounding_rect().center()),
+                _ => None,
+            }).unwrap();
+            let pos = if over_rail { egui::pos2(165.0, label.y) } else { label };
+            let _ = frame(0.1, vec![egui::Event::PointerMoved(pos)]);
+            for time in [1.0, 1.1, 1.2] {
+                let _ = frame(time, vec![]);
+            }
+            assert!(shows_help(&frame(1.3, vec![])), "missing tooltip for {supported} at {pos:?}");
+        }
+    }
+
+    #[test]
+    fn lighting_starts_with_a_scene_lights_heading() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &Default::default());
+        let mut view = crate::settings::ViewDefaults::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(340.0);
+            settings_page_view(ui, &mut view, &mut ViewPage::Lighting, true, None, &[]);
+        });
+        let labels: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text()),
+            _ => None,
+        }).collect();
+        assert!(labels.windows(2).any(|w| w == ["Scene lights", "Main light X"]));
+        assert!(labels.contains(&"Main light Y"));
+    }
 
     #[test]
     fn scene_background_choices_stack_under_the_heading() {

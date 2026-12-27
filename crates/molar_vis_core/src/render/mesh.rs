@@ -79,7 +79,7 @@ pub fn build_pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if fs_entry == "fs_cartoon_light" { "vs_cartoon_light" } else { "vs_main" }),
+            entry_point: Some("vs_main"),
             buffers: &[MeshVertex::LAYOUT],
             compilation_options: Default::default(),
         },

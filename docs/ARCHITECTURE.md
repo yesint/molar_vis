@@ -47,9 +47,8 @@
   caps. The **billboard is built in the screen plane** (axis projected to screen `u` + screen-perp
   `w`, extents `½·projected-len+r` × `r`, ×1.4 oversize) so it robustly covers the whole capsule
   **including the caps at any angle** — crucially end-on, where the old `cross(axis,view)` perp
-  degenerated to a thin strip (the atom spheres used to cover the cap there). A subtle **shadowed-side
-  fill light** (`FILL_STRENGTH`, gated by `1−N·L`) in `shade_material` (sphere+cylinder) keeps joint
-  creases/undersides from reading as black gaps without touching the lit side/highlight.
+  degenerated to a thin strip (the atom spheres used to cover the cap there). The shared fill
+  light illuminates the undersides of joints independently of shadows from the main light.
   **Early-Z (conservative depth) for the impostor opaque pass** — writing analytic
   `frag_depth` normally disables early depth-test, so on a screen-filling close-up every
   overlapping sphere/cylinder is shaded (deep overdraw, the reported close-up slowdown).
@@ -91,41 +90,44 @@
   change; the top-view-toolbar depth-cue popup has the **mode tabs** (`tab_bar`) + Strength/Start
   sliders and stays open until you click outside/the button (`CloseOnClickOutside`).
   `MOLAR_VIS_DEBUG_CUEMODE=linear|exp|exp2` sets it headlessly.
-- **Ambient occlusion (SSAO)** — a fullscreen pass (`render/ssao.rs` + `shaders/ssao.wgsl`) inserted
-  after the opaque pass: it reads the scene **depth** (the depth target now carries `TEXTURE_BINDING`
-  so it's sampleable; impostors' analytic `frag_depth` makes it exact), reconstructs view-space
-  positions via the inverse projection, and estimates occlusion **without normals** — for each pixel
-  it counts neighbours (a fixed golden-angle spiral kernel, world-radius scaled to screen by the
-  projection) that sit *in front* of it in view space, so creases/contacts darken but flat surfaces
-  don't self-shadow. The AO factor is written back with a **multiply blend** (`result = dst×ao`)
-  onto the opaque color before the OIT composite — no extra targets, no separate blur (the 2× SSAA
-  downsample smooths the mild banding from the unrotated kernel). Settings live in `Camera::ao`
-  (`Ao { enabled, strength, radius }`, off by default) → re-renders via `PartialEq`, serialized in
-  sessions; `Camera::ao_uniform` feeds the pass `[radius, bias, strength, enabled]`. **Gated to full
-  WebGPU** (`ssao_pipeline: Option`, built only when `oit_enabled`): WebGL2 can't reliably sample
-  the depth texture, so it skips SSAO rather than risk a startup shader-compile failure. Works on
-  both impostors (VDW) and meshes (surface/cartoon). `MOLAR_VIS_DEBUG_AO[=strength]` enables it.
-- **Cast shadows (real-time shadow mapping, deferred)** — VMD's ray-traced shadows, but real-time.
-  An extra **shadow pass** (pass 0, before opaque, only when `Camera::shadow.enabled`) renders the
-  opaque geometry from a **key light** into a fixed `2048²` `Depth32Float` shadow map
-  (`shadow_depth_view`). Dedicated depth-only pipelines preserve the impostors' analytic
-  `frag_depth` and the mesh exit-face rule without color or normal attachments. The light camera
-  is another `CameraUniform` entry (ortho, `perspective=false`); `draw_shadow_casters` draws
-  spheres/cylinders/mesh only — lines/box don't cast. The light is directional (`SHADOW_LIGHT_DIR_VIEW`, a view-space
-  upper-right key off the view axis so shadows fall on camera-visible surfaces — a near-camera
-  headlight would hide them); its **orthographic frustum is fit to the scene's bounding sphere**,
-  recovered from `view` + `depth_range`. The shadow is then applied **deferred in the AO pass**: the
-  SSAO shader already reconstructs each pixel's view-space position, so it also projects it to the
-  light's clip space (`shadow_matrix = light_proj·light_view·inv_view`, carried in `SsaoUniform`),
-  does a 3×3 PCF `textureSampleCompareLevel` against the shadow map, and folds the result into the
-  same multiply-blend (`output = ao × shadow_factor`). So **no lit-shader changes and no new
-  pipelines** — one extra geometry pass + a shadow sample in the existing fullscreen pass. The AO
-  pass now runs when *either* AO or shadows are on (AO strength 0 when AO is off). `Camera::shadow`
-  (`Shadow { enabled, strength }`, off by default, serialized) → `shadow_uniform` = `[strength,
-  bias, enabled, _]`. **Gated to full WebGPU** like SSAO (shares `ssao_pipeline`; WebGL2 skips it).
-  Periodic images aren't baked into the shadow map (rare combo), so they may be mis-shadowed.
-  `MOLAR_VIS_DEBUG_SHADOW[=strength]` enables it. Verified on VDW (impostors) + surface (mesh),
-  alone and combined with AO.
+- **Lighting**. All views use one camera-relative main light, a broad fill and ambient
+  light. The main light points toward (0.62, 0.82, 1) in eye space and its intensity
+  defaults to 1. The fill intensity defaults to 0.24. Settings → View → Lighting
+  controls the rig. The camera and view defaults persist these values.
+- **Opaque lighting**. Simple views shade surfaces directly. When deferred effects
+  are active, the opaque pass stores a half-float normal, source owner, material
+  word, base RGB and surface type in an `Rgba32Uint` target. The fullscreen pass
+  reconstructs the position from depth and shades the visible surface. It applies
+  contours and fog after lighting.
+  Transparent layers use forward shading before weighted compositing. WebGL2
+  uses the forward path and skips the deferred pass.
+- **Ambient occlusion**. The raster pass counts neighbours above the smooth
+  tangent plane within a radius in nm using a 128-point disk. The tracer uses
+  cosine-weighted rays and can detect hidden geometry. Both renderers use the
+  camera's radius and strength for all eligible surfaces. For strength `s`
+  from 0 to 5 the camera sets the ambient weight to `min(s, 1)` and the diffuse
+  weight to `max(s − 1, 0) / 4`. Both weights use the same occlusion samples.
+  The diffuse weight affects the main and fill lights. Highlights, local emitters
+  and diffuse bounces remain independent. Disabling AO sets both weights to zero, so
+  neither renderer needs to scan the scene for materials that request AO.
+  To make thin ribbons more legible, the raster shader maps
+  the fraction of blocked screen samples `f` to `1 − (1 − f)⁴` before applying
+  the strength. The tracer measures hemisphere visibility directly.
+- **Cast shadows**. The first shadowed frame allocates the orthographic
+  `Depth32Float` map (default 2048²). The light camera includes displayed
+  periodic instances. Closed meshes cast from their exit faces and open meshes
+  cast on both sides. A 128-point filter estimates visibility for the main light.
+  The tracer samples the same axis over a finite angle and tests the scene
+  independently of the raster frustum. Shadows preserve fill and ambient light.
+- **Representation lighting**. `render/emitters.rs` clusters emitting geometry by
+  representation. The standard budget is 64 sources. Above 64 emitting owners,
+  one source represents each of the 256 strongest owners at most. Copies share
+  their owner's ID, which suppresses direct self-light. Opaque raster receivers
+  test the strongest local source against screen depth when shadows are enabled.
+  Missing depth remains unoccluded. The tracer samples one visibility ray in
+  proportion to incident power. Transparent layers receive unshadowed local light
+  in rasterization. Glow and Silhouette remain independent display effects.
+  See the [lighting audit](LIGHTING_AUDIT.md) for the original measurements.
 - **Background** — `Camera::background` (`Background { kind: Solid|Gradient, color, top, bottom }`,
   serialized, drives re-render via `PartialEq`). The opaque pass clears to `background.clear_color()`;
   for a gradient, a fullscreen pass (`render/background.rs` + `shaders/background.wgsl`) is drawn
@@ -139,8 +141,8 @@
   with depth writes, so a faded far atom drawn first would show through a nearer one, but not
   when drawn second. Instead the SSAO pass (`fog_fade` makes it run) scales the opaque RGBA by
   `1 - fog(depth)` after the depth test, so only the nearest surface fades, as in the ray
-  tracer. The opaque pass writes `normal_tag` -1 into the normal alpha for unfogged surfaces
-  (flat outline, glowing paths), and the SSAO pass skips the fade there. OIT layers fold
+  tracer. The deferred pass uses the material word and surface type to skip
+  the fade for flat outlines and glowing paths. OIT layers fold
   `depth_cue_alpha` into their own alpha. WebGL2 has no SSAO pass, so there the opaque
   geometry does not fade. Every
   blend is "over" on alpha, so the color target then holds **premultiplied** color: egui
@@ -163,19 +165,15 @@
   (visibility/structure). No continuous repaint → **idle = 0 GPU**; egui repaints on input.
 
 
-- **Ray-traced appearance** — the R-key still is a more finely sampled version of the live
-  view. `render/shaders/lighting.wgsl` is compiled into both paths and defines material
-  shading, per-primitive fill lights, outlines, fog and transparency weights. Raster AO uses
-  a screen-space disk kernel; traced AO casts cosine-weighted rays into the surface
-  hemisphere, so it detects 3D cavities and blockers outside the camera depth buffer. Both
-  keep the same nm radius, bias and linear strength; traced AO has no scene-size scaling
-  or artificial contrast boost. Shadow rays use the same central light direction. RT samples a finite directional light
-  for distance-dependent penumbrae, with a small normal offset in nm independent of scene
-  size. Raster uses a shadow-map filter; softness applies to both. Fog and normalized
-  color clamping precede deferred AO/shadow multiplication. Transparent layers use weighted
-  OIT and do not act as opaque AO/shadow blockers. Gradient backgrounds and camera clip
-  planes are preserved. GI is an explicit alternative lighting model, off by default;
-  its tone mapping applies to GI radiance, while the background keeps its configured color.
+- **Ray-traced appearance**. Both renderers use `render/shaders/lighting.wgsl`.
+  The indirect-light slider interpolates between ambient light
+  with AO and sampled diffuse transport. Increasing the indirect fraction
+  also fades the extra contact shading from the main and fill lights.
+  A first miss returns the material
+  ambient term. A secondary hit reflects light from the same rig and emitters.
+  The tracer skips separate AO rays at full GI and excludes transparent and
+  schematic geometry from indirect visibility. Both renderers use weighted OIT
+  for transparent layers.
   Ray-traced lines remain thin cylinders approximating screen-space quads. Analytic
   intersections and sample patterns therefore give small pixel differences, particularly
   at thin edges. Transparent ray walks are bounded at 256 layers; smaller trace tiles keep
@@ -195,8 +193,8 @@
   origins toward the smooth vertex tangent planes. Closed SES triangles have consistent outward
   winding; outgoing secondary rays ignore exit faces of the faceted surface, while entry faces
   of blockers still occlude. Inward shadow rays on a closed surface are classified before
-  the numerical offset, preventing bias-dependent shadow-edge patches. Open cartoon meshes
-  retain two-sided intersection behavior.
+  the numerical offset, preventing bias-dependent shadow-edge patches. The tracer marks
+  cartoons and SES meshes as closed. Imported meshes use their own closure flag.
 
 - **Surface CPU execution** — the distance transform reuses line scratch buffers.
   On native builds, grids of at least 262,144 voxels use Rayon to process independent
@@ -259,7 +257,7 @@
   Its power function is quadratic in the sphere parameter. Eliminating that parameter gives
   a quadratic ray equation for centered strands and a cubic for offset strands. Rasterization,
   shadow maps, ray tracing and transparency use the same surface and tangent planes. Shadow-map reuse requires identical
-  light-camera uniform bytes and ordered visible opaque caster revisions. Unknown/dirty/pending
+  light matrices, instance transforms and ordered opaque caster revisions. Unknown/dirty/pending
   geometry falls back to redraw, and map replacement clears the key. Camera-relative lighting
   is included in the key. The deferred shadow application still runs for the current view.
 

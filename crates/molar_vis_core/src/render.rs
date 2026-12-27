@@ -27,6 +27,8 @@ mod mesh;
 mod point;
 mod raytrace;
 mod sphere;
+mod lighting;
+use lighting::LightingFrame;
 mod ssao;
 mod surface_effects;
 #[cfg(not(target_arch = "wasm32"))]
@@ -53,7 +55,7 @@ use crate::geometry::GeometryData;
 use crate::scene::Scene;
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
-const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 
 /// Weighted-blended OIT targets: `accum` holds the running sum of weighted
 /// premultiplied color (RGB) + weight (A); `reveal` holds the running product of
@@ -84,30 +86,25 @@ const CAMERA_STRIDE: u64 = 256;
 //
 // Cast-shadow depth-map resolution (`SceneRenderer::shadow_res`, from the settings):
 // square, light-space (doesn't track the viewport); 2048² is ample for the molecular
-// scale + the 3×3 PCF. The PCF texel size is fed to `ssao.wgsl` via the SSAO uniform's
+// scale with the disk PCF. The PCF texel size is fed to `ssao.wgsl` via the SSAO uniform's
 // `misc.z`, so it stays correct at any resolution.
 
-/// View-space direction **toward** the key light used for cast shadows. Off the
-/// view axis (upper-right, moderately toward the camera) so shadows fall on
-/// surfaces the camera can see — a near-camera headlight would hide them behind
-/// the geometry that casts them. (The diffuse headlight in the lit shaders is a
-/// separate, flatter fill; this is the shadow-casting key.)
-const SHADOW_LIGHT_DIR_VIEW: glam::Vec3 = glam::Vec3::new(0.45, 0.78, 0.45);
+/// Use the same orientation for the depth map and the traced light disk.
+fn light_up(axis: Vec3) -> Vec3 {
+    if axis.y.abs() > 0.99 { Vec3::X } else { Vec3::Y }
+}
 
-/// One shadow camera for raster depth mapping and ray-traced shadow filtering.
-fn shadow_camera(view: Mat4, depth_range: [f32; 2]) -> (Mat4, Mat4, f32) {
+fn shadow_camera(view: Mat4, depth_range: [f32; 2], axis: Vec3) -> (Mat4, Mat4) {
     let inv_view = view.inverse();
     let eye = inv_view.transform_point3(Vec3::ZERO);
     let fwd = inv_view.transform_vector3(Vec3::NEG_Z).normalize();
     let center = eye + fwd * ((depth_range[0] + depth_range[1]) * 0.5);
     let radius = ((depth_range[1] - depth_range[0]) * 0.5).max(0.1);
-    let light_world = inv_view.transform_vector3(SHADOW_LIGHT_DIR_VIEW).normalize();
+    let light_world = inv_view.transform_vector3(axis).normalize();
     let light_eye = center + light_world * (radius * 2.0);
-    let up = if light_world.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     (
-        Mat4::look_at_rh(light_eye, center, up),
+        Mat4::look_at_rh(light_eye, center, light_up(light_world)),
         Mat4::orthographic_rh(-radius, radius, -radius, radius, radius * 0.5, radius * 3.5),
-        radius,
     )
 }
 
@@ -212,6 +209,7 @@ fn make_camera_bind_group(
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
     buf: &wgpu::Buffer,
+    lights: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("camera-bg"),
@@ -223,7 +221,7 @@ fn make_camera_bind_group(
                 offset: 0,
                 size: camera_binding_size(),
             }),
-        }],
+        }, wgpu::BindGroupEntry { binding: 11, resource: lights.as_entire_binding() }],
     })
 }
 
@@ -237,11 +235,13 @@ fn make_ssao_bind_group(
     buf: &wgpu::Buffer,
     shadow_view: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
+    lights: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ssao-bg"),
         layout: bgl,
         entries: &[
+            wgpu::BindGroupEntry { binding: 11, resource: lights.as_entire_binding() },
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(depth_view),
@@ -844,7 +844,7 @@ fn build_composite_pipeline(
     })
 }
 
-/// Depth casters are central-image opaque geometry, exactly as drawn below.
+/// Only light transforms and the opaque instances drawn into the map affect depth.
 /// Untracked/direct uploads and pending edits always take the fresh-pass fallback.
 #[derive(Clone, PartialEq, Eq)]
 struct ShadowKey {
@@ -853,9 +853,11 @@ struct ShadowKey {
 }
 
 impl ShadowKey {
-    fn new(scene: &Scene, camera: &CameraUniform) -> Option<Self> {
+    fn new(scene: &Scene, cameras: &[CameraUniform], light: u32, images: &[Vec<Vec<u32>>]) -> Option<Self> {
+        let camera = &cameras[light as usize];
+        let mut transforms = bytemuck::bytes_of(&[camera.view, camera.proj]).to_vec();
         let mut casters = Vec::new();
-        for mol in &scene.molecules {
+        for (mi, mol) in scene.molecules.iter().enumerate() {
             if !mol.visible {
                 continue;
             }
@@ -868,6 +870,11 @@ impl ShadowKey {
                 {
                     return None;
                 }
+                let ids = &images[mi][index];
+                transforms.extend_from_slice(&ids.len().to_le_bytes());
+                for &id in ids {
+                    transforms.extend_from_slice(bytemuck::bytes_of(&cameras[id as usize].view));
+                }
                 casters.push((mol.id, false, index, rep.geometry_revision));
             }
             for (index, mesh) in mol.meshes.iter().enumerate() {
@@ -877,7 +884,7 @@ impl ShadowKey {
             }
         }
         Some(Self {
-            camera: bytemuck::bytes_of(camera).to_vec(),
+            camera: transforms,
             casters,
         })
     }
@@ -904,6 +911,7 @@ pub struct SceneRenderer {
     glow_color: [f32; 4],
     path_animation: [f32; 4],
 
+    sources: wgpu::Buffer,
     camera_bgl: wgpu::BindGroupLayout,
     camera_buf: wgpu::Buffer,
     camera_bind_group: wgpu::BindGroup,
@@ -937,14 +945,12 @@ pub struct SceneRenderer {
     open_mesh_shadow_pipeline: wgpu::RenderPipeline,
     oit_bgl: wgpu::BindGroupLayout,
     composite_pipeline: wgpu::RenderPipeline,
-    /// SSAO: a fullscreen pass (after opaque) that reads the scene depth and
-    /// multiply-blends an occlusion factor onto the color. `ssao_bind_group`
-    /// references the depth view, so it is recreated whenever `targets` change.
+    /// The fullscreen lighting pass binds depth, surface data and the shadow map.
     ssao_bgl: wgpu::BindGroupLayout,
     ssao_buf: wgpu::Buffer,
     /// `None` when the device can't support the SSAO pass (WebGL2 — sampling the
     /// depth texture isn't reliable there); the pass is then skipped.
-    ssao_pipeline: Option<wgpu::RenderPipeline>,
+    lighting_pipeline: Option<wgpu::RenderPipeline>,
     depth_outline: Option<surface_effects::DepthOutline>,
     mask_pipelines: Option<surface_effects::RasterMask>,
     overlay: Option<surface_effects::Overlay>,
@@ -1082,7 +1088,7 @@ impl SceneRenderer {
                     min_binding_size: camera_binding_size(),
                 },
                 count: None,
-            }],
+            }, emitters::layout(wgpu::ShaderStages::FRAGMENT)],
         });
         let camera_capacity = 1u32;
         let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1091,7 +1097,8 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let camera_bind_group = make_camera_bind_group(device, &camera_bgl, &camera_buf);
+        let sources = emitters::buffer(device);
+        let camera_bind_group = make_camera_bind_group(device, &camera_bgl, &camera_buf, &sources);
 
         // Weighted-blended OIT needs **independent per-target blend** (the accum
         // target blends additively while reveal blends multiplicatively). WebGL2
@@ -1253,7 +1260,7 @@ impl SceneRenderer {
         });
         // Only on a full-WebGPU device (WebGL2 — `!oit_enabled` — can't reliably
         // sample the depth texture the SSAO pass needs).
-        let ssao_pipeline =
+        let lighting_pipeline =
             oit_enabled.then(|| ssao::build_pipeline(device, color_format, &ssao_bgl));
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -1274,9 +1281,10 @@ impl SceneRenderer {
 
         // Cast-shadow map: depth-only rendering from the light, sampled later
         // through a comparison sampler for the PCF lookup.
+        // A placeholder satisfies the bind group for scenes without shadows.
         let shadow_extent = wgpu::Extent3d {
-            width: shadow_res,
-            height: shadow_res,
+            width: 1,
+            height: 1,
             depth_or_array_layers: 1,
         };
         let _shadow_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -1330,7 +1338,7 @@ impl SceneRenderer {
             &targets.normal_view,
             &ssao_buf,
             &shadow_depth_view,
-            &shadow_sampler,
+            &shadow_sampler, &sources,
         );
         let egui_texture = rs.renderer.write().register_native_texture(
             device,
@@ -1350,6 +1358,7 @@ impl SceneRenderer {
             // Overwritten from the theme before the first render; this is the dark-backdrop cyan.
             glow_color: [0.51, 0.84, 1.0, 1.0],
             path_animation: crate::interactions::glowing_path_animation(0.0),
+            sources,
             camera_bgl,
             camera_buf,
             camera_bind_group,
@@ -1380,7 +1389,7 @@ impl SceneRenderer {
             composite_pipeline,
             ssao_bgl,
             ssao_buf,
-            ssao_pipeline,
+            lighting_pipeline,
             depth_outline: None,
             mask_pipelines: None,
             overlay: None,
@@ -1421,15 +1430,22 @@ impl SceneRenderer {
 
     /// Apply changed render settings live (from the settings dialog). SSAA just
     /// updates the field — the next `render_scene` recreates the offscreen targets
-    /// when the computed size differs. A shadow-map-resolution change recreates the
-    /// shadow textures + the SSAO bind group that samples them (the PCF texel is fed
-    /// to the shader via the uniform, so it stays correct). The caller should force a
+    /// when the computed size differs. The first shadowed view after a resolution
+    /// change allocates its map and recreates the bind group. The caller should force a
     /// re-render afterward (e.g. clear `last_render_camera`).
-    pub fn reconfigure(&mut self, rs: &RenderState, settings: &crate::settings::RenderingSettings) {
+    pub fn reconfigure(&mut self, _rs: &RenderState, settings: &crate::settings::RenderingSettings) {
         let settings = settings.sanitized();
         self.ssaa = settings.ssaa;
         if settings.shadow_res != self.shadow_res {
             self.shadow_res = settings.shadow_res;
+            self.shadow_key = None;
+        }
+    }
+
+    fn ensure_shadow_map(&mut self, rs: &RenderState, camera: &crate::camera::Camera) {
+        let shadow = camera.shadow_uniform();
+        if self.lighting_pipeline.is_none() || shadow[2] == 0.0 || shadow[0] <= 0.0 { return; }
+        if self._shadow_depth_tex.width() != self.shadow_res {
             self.shadow_key = None;
             let device = &rs.device;
             let extent = wgpu::Extent3d {
@@ -1458,7 +1474,7 @@ impl SceneRenderer {
                 &self.targets.normal_view,
                 &self.ssao_buf,
                 &self.shadow_depth_view,
-                &self.shadow_sampler,
+                &self.shadow_sampler, &self.sources,
             );
         }
     }
@@ -1680,14 +1696,12 @@ impl SceneRenderer {
     fn effect_targets(&self, scene: &Scene, camera: &crate::camera::Camera) -> (bool, bool) {
         let fog_fade = fog_fade(camera.background, camera.cue_uniform());
         let (ao, shadow) = (camera.ao_uniform(), camera.shadow_uniform());
-        let material_ao = scene.molecules.iter().any(|mol| mol.visible && (
-            mol.reps.iter().any(|rep| rep.visible && rep.material.preset() == crate::material::Material::MolecularNodes)
-            || mol.meshes.iter().any(|m| m.state.visible && m.state.material.preset() == crate::material::Material::MolecularNodes)
-        ));
-        // Enabled global AO at zero strength suppresses intrinsic material AO.
-        let lighting = (ao[3] > 0.5 && ao[2] > 0.0)
-            || (shadow[2] > 0.5 && shadow[0] != 0.0) || (ao[3] <= 0.5 && material_ao);
-        let effects = self.ssao_pipeline.is_some() && (fog_fade || lighting);
+        let ao_active = ao[2] > 0.0;
+        let local = scene.molecules.iter().any(|m| m.visible &&
+            (m.reps.iter().any(|r| r.visible && r.material.emits() && !r.params.has_glowing_path())
+             || m.meshes.iter().any(|s| s.state.visible && s.state.material.emits())));
+        let lighting = local || ao_active || (shadow[2] > 0.5 && shadow[0] != 0.0);
+        let effects = self.lighting_pipeline.is_some() && (fog_fade || lighting);
         // On the measured late-depth path, removing an analytic impostor's
         // second output can slow its fragment shader. Keep that path unchanged;
         // mesh-only scenes and early-depth impostors can omit the unused target.
@@ -1714,6 +1728,7 @@ impl SceneRenderer {
         scene: &Scene,
     ) -> TextureId {
         let (ao, shadow) = (camera.ao_uniform(), camera.shadow_uniform());
+        self.ensure_shadow_map(rs, camera);
         // Render into SSAA× targets (clamped to the device's max texture size),
         // then let egui's linear filter downsample to the (1×) image rect.
         let max_dim = rs.device.limits().max_texture_dimension_2d;
@@ -1751,7 +1766,7 @@ impl SceneRenderer {
                 &self.targets.normal_view,
                 &self.ssao_buf,
                 &self.shadow_depth_view,
-                &self.shadow_sampler,
+                &self.shadow_sampler, &self.sources,
             );
             rs.renderer.write().update_egui_texture_from_wgpu_texture(
                 &rs.device,
@@ -1827,21 +1842,47 @@ impl SceneRenderer {
         // view space → the light's clip space for the deferred shadow test. The
         // light is a directional key; we fit an orthographic frustum to the scene's
         // bounding sphere (center/radius recovered from the view + `depth_range`).
-        let shadow_on = shadow[2] > 0.5 && shadow[0] != 0.0 && self.ssao_pipeline.is_some();
-        let (shadow_light_idx, shadow_matrix) = if shadow_on {
-            let (light_view, light_proj, _) = shadow_camera(view, depth_range);
+        let (effects, normals) = self.effect_targets(scene, camera);
+        let mut images = images;
+        let has_transparent = has_transparent_geometry(scene);
+        let fx = surface_effects::effects(scene, has_transparent);
+        let mut lighting = LightingFrame::new(camera.lighting, effects);
+        if fx.emission {
+            lighting.params[3] = 1.0;
+        }
+        let shadow_on = shadow[2] > 0.5 && shadow[0] != 0.0 && self.lighting_pipeline.is_some();
+        let (shadow_light_idx, shadow_matrix, shadow_images) = if shadow_on {
+            // The camera list still contains only the two base entries and
+            // displayed translations. Bound their union about the scene centre.
+            let extra = cameras[2..].iter().map(|cam| {
+                let v = Mat4::from_cols_array_2d(&cam.view);
+                (v.w_axis - view.w_axis).truncate().length()
+            }).fold(0.0, f32::max);
+            let range = [depth_range[0] - extra, depth_range[1] + extra];
+            let (light_view, light_proj) = shadow_camera(view, range, lighting.axis());
             // Ortho (perspective = false) so the impostors ray-cast with parallel
             // rays in light space when filling the depth map.
             cameras.push(CameraUniform::new(
                 light_view, light_proj, false, viewport, cue, BG, depth_range, 1.0, glow,
             ));
-            (cameras.len() as u32 - 1, light_proj * light_view * view.inverse())
+            let light_idx = cameras.len() as u32 - 1;
+            let inv = view.inverse();
+            let mut copies = images.clone();
+            for index in copies.iter_mut().flatten().flatten() {
+                if *index == 0 { *index = light_idx; continue; }
+                let v = Mat4::from_cols_array_2d(&cameras[*index as usize].view);
+                let offset = inv.transform_vector3((v.w_axis - view.w_axis).truncate());
+                let mut cam = cameras[light_idx as usize];
+                cam.view = (light_view * Mat4::from_translation(offset)).to_cols_array_2d();
+                *index = cameras.len() as u32;
+                cameras.push(cam);
+            }
+            (light_idx, light_proj * light_view * view.inverse(), copies)
         } else {
-            (0, Mat4::IDENTITY)
+            (0, Mat4::IDENTITY, Vec::new())
         };
 
-
-        let shadow_key = shadow_on.then(|| ShadowKey::new(scene, &cameras[shadow_light_idx as usize])).flatten();
+        let shadow_key = shadow_on.then(|| ShadowKey::new(scene, &cameras, shadow_light_idx, &shadow_images)).flatten();
         let reuse_shadow = shadow_key.is_some() && shadow_key == self.shadow_key;
         if crate::performance::enabled() && shadow_on {
             crate::performance::counters("shadow-cache", serde_json::json!({"reused": reuse_shadow}));
@@ -1849,11 +1890,16 @@ impl SceneRenderer {
 
         // Motion never changes shadow casters. Set this after computing the
         // shadow key so the cached shadow map remains reusable while paths animate.
-        for camera in &mut cameras { camera.path_animation = self.path_animation; }
+        for entry in &mut cameras {
+            entry.path_animation = self.path_animation;
+            entry.lighting = lighting;
+        }
 
-        let has_transparent = has_transparent_geometry(scene);
-        let fx = if self.oit_enabled { surface_effects::effects(scene, has_transparent) } else { Default::default() };
-        let mask_draws = fx.mask.then(|| surface_effects::draws(scene, &images, &mut cameras));
+        if lighting.params[3] > 0.5 {
+            lighting::collect_sources(scene, &mut images, &mut cameras).upload(&rs.queue, &self.sources, view);
+        }
+        let mask_draws = (self.oit_enabled && fx.mask).then(||
+            surface_effects::draws(scene, &images, &mut cameras));
 
         // Grow the dynamic camera buffer if needed, then upload all entries
         // (each padded to CAMERA_STRIDE so dynamic offsets stay aligned).
@@ -1866,7 +1912,7 @@ impl SceneRenderer {
                 mapped_at_creation: false,
             });
             self.camera_bind_group =
-                make_camera_bind_group(&rs.device, &self.camera_bgl, &self.camera_buf);
+                make_camera_bind_group(&rs.device, &self.camera_bgl, &self.camera_buf, &self.sources);
         }
         pack_camera_bytes(&cameras, &mut self.camera_bytes);
         rs.queue.write_buffer(&self.camera_buf, 0, &self.camera_bytes);
@@ -1884,11 +1930,10 @@ impl SceneRenderer {
         if use_oit { self.targets.ensure_oit(&rs.device, &self.oit_bgl); }
 
         let fade = fog_fade(background, cue);
-        let (effects, normals) = self.effect_targets(scene, camera);
         if normals && self.targets.ensure_normal(&rs.device) {
             self.ssao_bind_group = make_ssao_bind_group(&rs.device, &self.ssao_bgl,
                 &self.targets.depth_view, &self.targets.normal_view, &self.ssao_buf,
-                &self.shadow_depth_view, &self.shadow_sampler);
+                &self.shadow_depth_view, &self.shadow_sampler, &self.sources);
         }
         let opaque_pipeline = if normals { 0 } else { 3 };
 
@@ -1920,7 +1965,7 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_shadow_casters(&mut pass, scene, shadow_light_idx);
+            self.draw_shadow_casters(&mut pass, scene, shadow_light_idx, &shadow_images);
         }
 
         // Pass 1 — opaque geometry into the color + depth targets.
@@ -1982,18 +2027,19 @@ impl SceneRenderer {
         }
 
         // Pass 1.5 — Deferred AO, cast shadows and fog coverage.
-        if let Some(ssao_pipeline) = self.ssao_pipeline.as_ref().filter(|_| effects) {
-            let ao_eff = if ao[3] > 0.5 { ao } else { [ao[0], ao[1], 0.0, ao[3]] };
+        if let Some(pipeline) = self.lighting_pipeline.as_ref().filter(|_| effects) {
             let su = SsaoUniform::new(
                 proj,
                 perspective,
-                ao_eff,
+                ao,
                 shadow_matrix,
                 shadow,
                 render_size,
                 1.0 / self.shadow_res as f32,
                 cue,
                 fade,
+                lighting,
+                fog,
             );
             rs.queue.write_buffer(&self.ssao_buf, 0, bytemuck::bytes_of(&su));
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -2012,7 +2058,7 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(ssao_pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.ssao_bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -2085,10 +2131,10 @@ impl SceneRenderer {
 
         let scale = (render_size[1] as f32 / size_px[1].max(1) as f32).round().max(1.0) as u32;
         if let Some(draws) = mask_draws {
-            self.surface_effects(rs, &mut encoder, &draws, view, scale, fx, background.is_transparent());
+            self.surface_effects(rs, &mut encoder, &draws, scale, fx, background.is_transparent());
         } else {
             self.overlay = None;
-            if fx.depth_outline != 0 {
+            if self.oit_enabled && fx.depth_outline != 0 {
                 self.depth_outline.get_or_insert_with(|| surface_effects::DepthOutline::new(&rs.device, self.color_format))
                     .draw(rs, &mut encoder, &self.targets.depth_view, &self.targets.color_view, fx.depth_outline, scale);
             }
@@ -2226,6 +2272,7 @@ impl SceneRenderer {
             (out_h * self.ssaa).clamp(1, max_dim),
         ];
 
+        self.ensure_shadow_map(rs, camera);
         // Swap a temporary target (+ a matching SSAO bind group bound to its depth) in
         // for the live targets, render without the selection pulse, then restore the viewport.
         let temp = Targets::new_with_optional_targets(&rs.device, self.color_format, &self.oit_bgl,
@@ -2238,7 +2285,7 @@ impl SceneRenderer {
             &temp.normal_view,
             &self.ssao_buf,
             &self.shadow_depth_view,
-            &self.shadow_sampler,
+            &self.shadow_sampler, &self.sources,
         );
         let saved_targets = std::mem::replace(&mut self.targets, temp);
         let saved_ssao = std::mem::replace(&mut self.ssao_bind_group, temp_ssao);
@@ -2289,7 +2336,7 @@ impl SceneRenderer {
     /// `copy_texture_to_buffer` alignment) and request the async map → a
     /// [`CaptureReadback`] that `read`s back at output size `out` (downsampling from the
     /// `render` size if they differ). Shared by the rasterized and raytraced captures.
-    fn begin_readback(
+    pub(crate) fn begin_readback(
         &self,
         rs: &RenderState,
         color_tex: &wgpu::Texture,
@@ -2424,8 +2471,6 @@ impl SceneRenderer {
         h: u32,
         samples: u32,
         frame_seed: u32,
-        gi_strength: f32,
-        shadow_res: u32,
     ) -> raytrace::RtUniform {
         let aspect = w as f32 / h.max(1) as f32;
         let view = camera.view();
@@ -2433,17 +2478,13 @@ impl SceneRenderer {
         let inv_vp = (proj * view).inverse();
         let eye = camera.eye();
         let persp = if camera.is_perspective() { 1.0 } else { 0.0 };
-        // World-space key light (same direction the shadow map uses) for the shadow ray,
-        // plus the view-space shading headlight (matching the raster `shade_material`'s
-        // `normalize(0.3,0.4,1)`) so the lit color matches the realtime view.
+        // Transform the rig used by the live view once for world-space rays.
         let inv_view = view.inverse();
-        let light = inv_view.transform_vector3(SHADOW_LIGHT_DIR_VIEW).normalize();
+        let lighting = LightingFrame::new(camera.lighting, false);
+        let light = inv_view.transform_vector3(lighting.axis()).normalize();
         let bg = camera.background.clear_color();
-        let (light_view, light_proj, radius) = shadow_camera(view, camera.eye_depth_range());
-        let texel = 2.0 * radius / shadow_res.max(1) as f32;
-        let light_to_world = light_view.inverse();
-        let shadow_u = light_to_world.transform_vector3(Vec3::X) * texel;
-        let shadow_v = light_to_world.transform_vector3(Vec3::Y) * texel;
+        let shadow_u = light_up(light).cross(light).normalize();
+        let shadow_v = light.cross(shadow_u);
         let mut shadow = camera.shadow_uniform();
         // Analytic rays need only a numerical surface offset, independent of map size.
         shadow[1] = 0.0002;
@@ -2451,7 +2492,6 @@ impl SceneRenderer {
             inv_view_proj: inv_vp.to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             proj: proj.to_cols_array_2d(),
-            shadow_matrix: (light_proj * light_view).to_cols_array_2d(),
             shadow_u: [shadow_u.x, shadow_u.y, shadow_u.z, 0.0],
             shadow_v: [shadow_v.x, shadow_v.y, shadow_v.z, 0.0],
             bg_top: if camera.background.is_gradient() { camera.background.top } else { bg },
@@ -2459,12 +2499,12 @@ impl SceneRenderer {
             depth_range: [camera.eye_depth_range()[0], camera.eye_depth_range()[1],
                 0.0, 0.0],
             eye: [eye.x, eye.y, eye.z, persp],
+            lighting,
             light_dir: [light.x, light.y, light.z, 0.0],
             ao: camera.ao_uniform(),
             shadow,
-            // bg.w carries the GI strength (0 = tier-1 direct shading; >0 = path-traced GI,
-            // scaling the indirect/sky-ambient contribution).
-            bg: [bg[0], bg[1], bg[2], gi_strength.clamp(0.0, 1.0)],
+            // bg.w selects the traced fraction of indirect light.
+            bg: [bg[0], bg[1], bg[2], camera.gi.clamp(0.0, 1.0)],
             // Depth cue: the same values (and the same three falloff curves in the shader) the
             // rasterizer fogs with, so a traced still keeps the fog of the view it was taken from.
             cue: camera.cue_uniform(),
@@ -2500,7 +2540,7 @@ impl SceneRenderer {
             return None;
         }
         // The offline "Save image" render honors the GI (global-illumination) strength slider.
-        let mut uniform = Self::rt_uniform(camera, out_w, out_h, samples, 0, camera.gi, self.shadow_res);
+        let mut uniform = Self::rt_uniform(camera, out_w, out_h, samples, 0);
         uniform.path_animation = self.path_animation;
         let tex = rs.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rt-capture-color"),
@@ -2572,7 +2612,7 @@ impl SceneRenderer {
         }
         let size = [size[0].max(1), size[1].max(1)];
         self.ensure_rt_color(rs, size);
-        let mut uniform = Self::rt_uniform(camera, size[0], size[1], samples, 0, camera.gi, self.shadow_res);
+        let mut uniform = Self::rt_uniform(camera, size[0], size[1], samples, 0);
         uniform.path_animation = self.path_animation;
         self.raytracer.as_mut().unwrap().trace_begin(rs, size, uniform, samples);
     }
@@ -2637,7 +2677,7 @@ impl SceneRenderer {
             view_formats: &[],
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut uniform = Self::rt_uniform(camera, out_w, out_h, samples, 0, camera.gi, self.shadow_res);
+        let mut uniform = Self::rt_uniform(camera, out_w, out_h, samples, 0);
         uniform.path_animation = self.path_animation;
         self.raytracer.as_mut().unwrap().trace_begin(rs, [out_w, out_h], uniform, samples);
         self.save_target = Some((tex, view));
@@ -2672,18 +2712,18 @@ impl SceneRenderer {
     }
 
     /// Draw the shadow casters: every visible **opaque** rep's spheres / cylinders /
-    /// mesh once, from the light camera (`light_idx`), into the shadow depth map.
+    /// mesh at each displayed instance, viewed from the key light.
     /// Depth-only impostors keep analytic depth; closed meshes use smooth-normal exit
     /// faces to avoid self-shadow acne. Lines and the box wireframe don't cast
     /// (too thin to read as shadows). Transparent reps are skipped.
-    fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass, scene: &Scene, light_idx: u32) {
+    fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass, scene: &Scene, light_idx: u32, images: &[Vec<Vec<u32>>]) {
         let off = light_idx * CAMERA_STRIDE as u32;
-        pass.set_bind_group(0, &self.camera_bind_group, &[off]);
         self.bind_envelope(pass, None);
-        for mol in &scene.molecules {
+        for (mi, mol) in scene.molecules.iter().enumerate() {
             if !mol.visible {
                 continue;
             }
+            pass.set_bind_group(0, &self.camera_bind_group, &[off]);
             for mesh in &mol.meshes {
                 if !mesh.state.visible || mesh.transparent() || mesh.state.style != crate::mesh::MeshStyle::Surface { continue; }
                 if let Some(m) = &mesh.gpu.mesh {
@@ -2693,25 +2733,28 @@ impl SceneRenderer {
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                 }
             }
-            for rep in &mol.reps {
+            for (ri, rep) in mol.reps.iter().enumerate() {
                 if !rep.visible || rep.material.is_transparent() || rep.params.has_glowing_path() {
                     continue;
                 }
-                if let Some(s) = &rep.gpu.spheres {
-                    pass.set_pipeline(&self.sphere_shadow_pipeline);
-                    pass.set_vertex_buffer(0, s.buffer.slice(..));
-                    pass.draw(0..4, 0..s.count);
-                }
-                if let Some(c) = &rep.gpu.cylinders {
-                    pass.set_pipeline(&self.cylinder_shadow_pipeline);
-                    pass.set_vertex_buffer(0, c.buffer.slice(..));
-                    pass.draw(0..4, 0..c.count);
-                }
-                if let Some(m) = &rep.gpu.mesh {
-                    pass.set_pipeline(&self.mesh_shadow_pipeline);
-                    pass.set_vertex_buffer(0, m.vertices.slice(..));
-                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..m.index_count, 0, 0..1);
+                for &id in &images[mi][ri] {
+                    pass.set_bind_group(0, &self.camera_bind_group, &[id * CAMERA_STRIDE as u32]);
+                    if let Some(s) = &rep.gpu.spheres {
+                        pass.set_pipeline(&self.sphere_shadow_pipeline);
+                        pass.set_vertex_buffer(0, s.buffer.slice(..));
+                        pass.draw(0..4, 0..s.count);
+                    }
+                    if let Some(c) = &rep.gpu.cylinders {
+                        pass.set_pipeline(&self.cylinder_shadow_pipeline);
+                        pass.set_vertex_buffer(0, c.buffer.slice(..));
+                        pass.draw(0..4, 0..c.count);
+                    }
+                    if let Some(m) = &rep.gpu.mesh {
+                        pass.set_pipeline(&self.mesh_shadow_pipeline);
+                        pass.set_vertex_buffer(0, m.vertices.slice(..));
+                        pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, 0..1);
+                    }
                 }
             }
         }
@@ -2837,8 +2880,10 @@ impl SceneRenderer {
             }
             pass.set_bind_group(0, &self.camera_bind_group, &[0]);
             self.bind_envelope(pass, None);
-            for mesh in &mol.meshes {
+            for (j, mesh) in mol.meshes.iter().enumerate() {
                 if !mesh.state.visible || mesh.transparent() != transparent { continue; }
+                let index = images[mi].get(mol.reps.len() + j).map_or(0, |cams| cams[0]);
+                pass.set_bind_group(0, &self.camera_bind_group, &[index * stride]);
                 if let Some(points) = mesh.gpu.points.as_ref() {
                     pass.set_pipeline(&self.point_pipeline[i]);
                     pass.set_vertex_buffer(0, points.buffer.slice(..));
@@ -2856,6 +2901,7 @@ impl SceneRenderer {
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                 }
             }
+            pass.set_bind_group(0, &self.camera_bind_group, &[0]);
             // Periodic-box wireframe (opaque grey): the molecule-level box at the
             // base camera, plus a replica at each image cell of any rep whose
             // `Box` toggle is on.

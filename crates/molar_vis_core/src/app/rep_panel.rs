@@ -288,8 +288,8 @@ pub(super) fn draw_rep_params(
             SsAlgorithm::DsspGmx => "DSSP (gmx)",
             SsAlgorithm::Dss => "dss (PyMOL)",
         };
-        ui.horizontal(|ui| {
-            ui.label("SS algorithm");
+        let rows = SliderRows::new(ui, if rep.kind == RepKind::Cartoon { "Ribbon thickness (nm)" } else { "SS algorithm" });
+        rows.control(ui, "SS algorithm", |ui, _| {
             fixed_combo(ui, "ss_algo", ["DSSP", "DSSP (gmx)", "dss (PyMOL)"].into_iter())
                 .selected_text(label)
                 .show_ui(ui, |ui| {
@@ -311,6 +311,9 @@ pub(super) fn draw_rep_params(
         .clicked()
     {
         rep.params = RepParams::for_kind(rep.kind);
+        if rep.kind == RepKind::Cartoon || rep.color == ColorMethod::SecStruct {
+            rep.ss_algo = SsAlgorithm::default();
+        }
         changed = true;
     }
 
@@ -322,40 +325,38 @@ pub(super) fn draw_rep_params(
 
 fn draw_visuals_tab(ui: &mut egui::Ui, rep: &mut Representation) -> bool {
     let mut options = rep.material.options();
-    let pick_color = |ui: &mut egui::Ui, rgb: &mut [u8; 3]| {
-        let mut color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-        if color_dropdown(ui, &mut color, rep.color_preferences.discrete_palette()) {
-            *rgb = [color.r(), color.g(), color.b()];
-            return true;
-        }
-        false
-    };
     let outline = &mut options.silhouette;
     let light = &mut options.light;
-    let mut changed = false;
-    egui::Grid::new("rep_visuals").num_columns(3).show(ui, |ui| {
-        ui.label("Silhouette").on_hover_text("Outline width in pixels. Set to zero to hide the outline.");
-        changed |= ui.add(egui::Slider::new(&mut outline.width, 0..=4).suffix(" px")).changed();
-        changed |= pick_color(ui, &mut outline.color);
-        ui.end_row();
-        for (label, strength, hint) in [
-            ("Glow", &mut light.glow, "Brighten this representation and add a soft halo around it."),
-            ("Emission", &mut light.emission, "Illuminate nearby surfaces with light from this representation."),
-        ] {
-            ui.label(label).on_hover_text(hint);
-            changed |= ui.add(egui::Slider::new(strength, 0.0..=8.0).step_by(0.05)).changed();
-            ui.end_row();
-        }
-    });
-    if light.glow > 0.0 || light.emission > 0.0 {
-        ui.horizontal(|ui| {
-            changed |= ui.checkbox(&mut light.custom_color, "Custom color").on_hover_text(
-                "Use one color for glow and emission. Clear to use the representation’s colors.").changed();
-            if light.custom_color {
-                changed |= pick_color(ui, &mut light.emission_color);
-            }
-        });
+    let palette = rep.color_preferences.discrete_palette();
+    let extra = dropdown_height(ui) + 30.0 + 2.0 * 5.0;
+    let rows = SliderRows::with_width(ui, "Silhouette", ui.available_width() - extra);
+    fn effect<T: egui::emath::Numeric>(
+        ui: &mut egui::Ui, rows: SliderRows, label: &str, slider: ValueSlider<'_, T>,
+        custom: &mut bool, rgb: &mut [u8; 3], palette: &[[u8; 4]], hint: &str,
+    ) -> bool {
+        rows.control(ui, label, |ui, width| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let mut changed = ui.add(slider.width(width)).on_hover_text(hint).changed();
+                let fallback = if label == "Silhouette" { "black" } else { "the representation colors" };
+                changed |= ui.checkbox(custom, "").on_hover_text(
+                    format!("Use a custom {} color. Clear to use {fallback}.", label.to_lowercase())
+                ).changed();
+                let mut color = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                if ui.add_enabled_ui(*custom, |ui| color_dropdown(ui, &mut color, palette)).inner {
+                    *rgb = [color.r(), color.g(), color.b()];
+                    changed = true;
+                }
+                changed
+            }).inner
+        })
     }
+    let mut changed = effect(ui, rows, "Silhouette", ValueSlider::new(&mut outline.width, 0..=4),
+        &mut outline.custom_color, &mut outline.color, palette, "Outline width in pixels. Set to zero to hide the outline.");
+    changed |= effect(ui, rows, "Glow", ValueSlider::new(&mut light.glow, 0.0..=8.0).step(0.05),
+        &mut light.custom_glow_color, &mut light.glow_color, palette, "Brighten this representation and add a soft halo around it.");
+    changed |= effect(ui, rows, "Emission", ValueSlider::new(&mut light.emission, 0.0..=8.0).step(0.05),
+        &mut light.custom_emission_color, &mut light.emission_color, palette, "Illuminate nearby surfaces with light from this representation.");
     if changed {
         // Surface effects are read per draw and leave the geometry unchanged.
         rep.material = rep.material.with_options(options);
@@ -811,7 +812,7 @@ pub(super) fn draw_traj_bar(ui: &mut egui::Ui, traj: &mut Trajectory) -> bool {
     traj.current != before
 }
 
-/// A molecular-**group** cycle bar: first · prev · [member slider] · next · last.
+/// A group cycle bar: first · prev · [member slider] · next · last · [member number].
 /// Modeled on the trajectory bar's second row but for choosing which group member is
 /// shown — deliberately **no** play/pause, fps, loop, or step (a group is a set of
 /// distinct molecules, not an animation). Returns the newly chosen member index when
@@ -827,7 +828,7 @@ pub(super) fn draw_group_bar(ui: &mut egui::Ui, names: &[String], current: usize
     // `draw_traj_bar` for why that beats a hardcoded reserve, and why the right side reports
     // its clicks instead of mutating `cur`. The right side lays out right-to-left, so "Last"
     // is added *before* "Next".
-    let (_, (to_last, next)) = egui::containers::Sides::new()
+    let (_, (to_last, next, entered)) = egui::containers::Sides::new()
         .shrink_left()
         .spacing(COMPACT_SPACING)
         .show(
@@ -864,11 +865,25 @@ pub(super) fn draw_group_bar(ui: &mut egui::Ui, names: &[String], current: usize
             },
             |ui| {
                 compact_actions(ui);
+                // This side lays out right to left. Commit a complete one-based number
+                // so typing several digits does not cycle through intermediate members.
+                let mut number = current + 1;
+                let digits = n_members.to_string().len().max(3);
+                let width = ui.painter().layout_no_wrap("0".repeat(digits),
+                    ui.style().drag_value_text_style.resolve(ui.style()), ui.visuals().text_color()).size().x;
+                ui.spacing_mut().interact_size.x = (width + 10.0).ceil();
+                let entered = ui.add(egui::DragValue::new(&mut number).range(1..=n_members)
+                    .update_while_editing(false))
+                    .on_hover_text(format!("Active molecule (1–{n_members})"))
+                    .changed().then_some(number - 1);
                 let to_last = icon_button(ui, icon::SKIP_FORWARD, "Last molecule").clicked();
                 let next = icon_button(ui, icon::CARET_RIGHT, "Next molecule").clicked();
-                (to_last, next)
+                (to_last, next, entered)
             },
         );
+    if let Some(index) = entered {
+        cur = index;
+    }
     if next {
         cur = (cur + 1).min(last);
     }
@@ -1220,11 +1235,10 @@ impl App {
                         if matches!(rep.kind, RepKind::Interactions) {
                             let mut w_changed = false;
                             if let RepParams::Interactions { settings } = &mut rep.params {
-                                ui.horizontal(|ui| {
-                                    ui.label(if settings.glowing_path { "Tube width" } else { "Line width" });
-                                    w_changed = ui
-                                        .add(egui::Slider::new(&mut settings.line_width, 1.0..=20.0))
-                                        .changed();
+                                let label = if settings.glowing_path { "Tube width" } else { "Line width (px)" };
+                                w_changed = SliderRows::new(ui, label).row(ui, label,
+                                    ValueSlider::new(&mut settings.line_width, 1.0..=20.0)).changed();
+                                ui.horizontal_wrapped(|ui| {
                                     if ui
                                         .button(format!("{}  Settings…", icon::GEAR_SIX))
                                         .on_hover_text(
@@ -1565,9 +1579,42 @@ mod bar_fit_tests {
         }
     }
 
-    /// Same for the group cycle bar, which has only the slider row. Its own floor is much
-    /// lower (~148), so the shared [`WIDTHS`] are all comfortably above it. Long member names
-    /// must not widen it either — the name only ever appears in a tooltip, its own `Area`.
+    #[test]
+    fn molecule_number_commits_once_using_one_based_indices() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx, &AppearanceSettings::default());
+        let names = vec!["ligand".to_owned(); 120];
+        let frame = |current: usize, events| {
+            let mut selected = None;
+            let output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 100.0))),
+                events, ..Default::default()
+            }, |ui| { selected = draw_group_bar(ui, &names, current); });
+            (output, selected)
+        };
+        let _ = frame(3, vec![]);
+        let output = frame(3, vec![]).0;
+        let pos = output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "4" => Some(t.visual_bounding_rect().center()),
+            _ => None,
+        }).expect("active member number");
+        assert!(pos.x > 300.0);
+        for pressed in [true, false] {
+            frame(3, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let _ = frame(3, vec![]);
+        for digit in ["1", "0", "7"] {
+            assert_eq!(frame(3, vec![egui::Event::Text(digit.into())]).1, None);
+        }
+        let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true,
+            repeat: false, modifiers: egui::Modifiers::NONE };
+        assert_eq!(frame(3, vec![enter]).1, Some(106));
+    }
+
+    /// The group slider must leave room for the member number and navigation buttons.
+    /// The member name appears in a tooltip, so its length cannot affect the row.
     #[test]
     fn group_bar_fits_its_row() {
         let names: Vec<String> = (0..12)
@@ -1762,8 +1809,8 @@ mod rep_panel_tests {
     }
 
     #[test]
-    fn both_visuals_colors_use_the_active_palette() {
-        for outline in [true, false] {
+    fn all_visuals_colors_use_the_active_palette_independently() {
+        for index in 0..3 {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx, &AppearanceSettings::default());
             let mut rep = Representation::new(RepKind::Cartoon);
@@ -1772,7 +1819,10 @@ mod rep_panel_tests {
             std::sync::Arc::make_mut(&mut rep.color_preferences).categorical[0] = preset;
             let mut opts = rep.material.options();
             opts.silhouette.width = 1;
+            opts.silhouette.custom_color = true;
             opts.silhouette.color = [183, 41, 77];
+            opts.light.glow = 1.0;
+            opts.light.glow_color = [5, 202, 6];
             opts.light.emission = 2.0;
             opts.light.emission_color = [215, 173, 47];
             rep.material = rep.material.with_options(opts);
@@ -1796,16 +1846,12 @@ mod rep_panel_tests {
                     }]);
                 }
             };
-            click(&mut rep, if outline { opts.silhouette.color } else { opts.light.emission_color });
+            let mut colors = [opts.silhouette.color, opts.light.glow_color, opts.light.emission_color];
+            click(&mut rep, colors[index]);
             click(&mut rep, [17, 91, 147]);
+            colors[index] = [17, 91, 147];
             let result = rep.material.options();
-            if outline {
-                assert_eq!(result.silhouette.color, [17, 91, 147]);
-                assert_eq!(result.light.emission_color, opts.light.emission_color);
-            } else {
-                assert_eq!(result.light.emission_color, [17, 91, 147]);
-                assert_eq!(result.silhouette, opts.silhouette);
-            }
+            assert_eq!([result.silhouette.color, result.light.glow_color, result.light.emission_color], colors);
         }
     }
 
@@ -1951,91 +1997,55 @@ pub(super) fn draw_style_options(ui: &mut egui::Ui, params: &mut RepParams) -> b
 }
 
 fn draw_style_dimensions(ui: &mut egui::Ui, params: &mut RepParams) -> bool {
+    let rows = SliderRows::new(ui, match params {
+        RepParams::Vdw { .. } => "Sphere scale",
+        RepParams::Lines { .. } => "Bond color blend",
+        RepParams::Licorice { .. } | RepParams::BallAndStick { .. } => "Bond radius (nm)",
+        RepParams::Cartoon { .. } => "Ribbon thickness (nm)",
+        RepParams::Surface { .. } => "Probe radius (nm)",
+        RepParams::Interactions { .. } => return false,
+    });
     let mut changed = false;
-    egui::Grid::new("rep_params")
-        .num_columns(2)
-        .spacing(egui::vec2(8.0, 4.0))
-        .show(ui, |ui| match params {
-            RepParams::Vdw { scale } => {
-                ui.label("Sphere scale");
-                changed |= ui.scope(|ui| {
-                    // Leave room for the numeric value at larger UI font sizes.
-                    ui.spacing_mut().slider_width = ui.spacing().slider_width.min(90.0);
-                    ui.add(egui::Slider::new(scale, 0.1..=2.0))
-                        .on_hover_text("Multiplier of each atom’s van der Waals radius")
-                        .changed()
-                }).inner;
-                ui.end_row();
-            }
-            RepParams::Lines { width, bond_color_blend } => {
-                ui.label("Line width (px)");
-                changed |= ui.add(egui::Slider::new(width, 1.0..=10.0)).changed();
-                ui.end_row();
-                ui.label("Bond color blend");
-                changed |= ui.add(egui::Slider::new(bond_color_blend, 0.0..=1.0))
-                    .on_hover_text("0: sharp color split at the midpoint. 1: smooth gradient along the entire bond.").changed();
-                ui.end_row();
-            }
-            RepParams::Licorice { bond_radius, bond_color_blend } => {
-                ui.label("Bond radius (nm)");
-                changed |= ui.add(egui::Slider::new(bond_radius, 0.005..=0.10)).changed();
-                ui.end_row();
-                ui.label("Bond color blend");
-                changed |= ui.add(egui::Slider::new(bond_color_blend, 0.0..=1.0))
-                    .on_hover_text("0: sharp color split at the midpoint. 1: smooth gradient along the entire bond.").changed();
-                ui.end_row();
-            }
-            RepParams::BallAndStick { sphere_scale, bond_radius, bond_smoothing, bond_color_blend } => {
-                ui.label("Sphere scale");
-                changed |= ui.add(egui::Slider::new(sphere_scale, 0.05..=0.6)).changed();
-                ui.end_row();
-                ui.label("Bond radius (nm)");
-                changed |= ui.add(egui::Slider::new(bond_radius, 0.005..=0.05)).changed();
-                ui.end_row();
-                ui.label("Fluid bonds");
-                changed |= ui.add(egui::Slider::new(bond_smoothing, 0.0..=1.0))
-                    .on_hover_text("0: straight bonds. Low values: short, sharp tangent joins. 1: broad, smooth spline joins. Bond radius sets the narrow waist.").changed();
-                ui.end_row();
-                ui.label("Bond color blend");
-                changed |= ui.add(egui::Slider::new(bond_color_blend, 0.0..=1.0))
-                    .on_hover_text("0: sharp color split at the midpoint. 1: smooth gradient along the entire bond.").changed();
-                ui.end_row();
-            }
-            RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, subdivisions, .. } => {
-                ui.label("Coil radius (nm)");
-                changed |= ui.add(egui::Slider::new(coil_radius, 0.02..=0.08)).changed();
-                ui.end_row();
-                ui.label("Ribbon width (nm)");
-                changed |= ui.add(egui::Slider::new(ribbon_width, 0.05..=0.35)).changed();
-                ui.end_row();
-                ui.label("Ribbon thickness (nm)");
-                changed |= ui.add(egui::Slider::new(ribbon_thickness, 0.02..=0.10)).changed();
-                ui.end_row();
-                ui.label("Bevel height (nm)")
-                    .on_hover_text("Height of edge ridges above the ribbon surface; 0 disables them");
-                changed |= ui.add(egui::Slider::new(bevel_height, 0.0..=0.05)
-                    .max_decimals(3)).changed();
-                ui.end_row();
-                ui.label("Spline subdivisions").on_hover_text("Number of spline intervals per residue at full detail.");
-                changed |= ui.add(egui::Slider::new(subdivisions, 4..=24)).changed();
-                ui.end_row();
-            }
-            RepParams::Surface { probe, quality, smoothing } => {
-                ui.label("Probe radius (nm)");
-                changed |= ui.add(egui::Slider::new(probe, 0.0..=0.3)).changed();
-                ui.end_row();
-                ui.label("Quality");
-                changed |= ui.add(egui::Slider::new(quality, 0..=4)).changed();
-                ui.end_row();
-                ui.label("Smoothing");
-                changed |= ui.add(egui::Slider::new(smoothing, 0..=5)).changed();
-                ui.end_row();
-            }
-            // Interactions params are edited in the general settings dialog (Partner row +
-            // Settings button drawn by the caller), so nothing inline here.
-            RepParams::Interactions { .. } => {}
-        });
-
+    let blend = |ui: &mut egui::Ui, value: &mut f32| {
+        rows.row(ui, "Bond color blend", ValueSlider::new(value, 0.0..=1.0))
+            .on_hover_text("0 gives a sharp split at the midpoint. 1 blends colors along the entire bond.").changed()
+    };
+    match params {
+        RepParams::Vdw { scale } => {
+            changed |= rows.row(ui, "Sphere scale", ValueSlider::new(scale, 0.1..=2.0))
+                .on_hover_text("Multiplier of each atom’s van der Waals radius").changed();
+        }
+        RepParams::Lines { width, bond_color_blend } => {
+            changed |= rows.row(ui, "Line width (px)", ValueSlider::new(width, 1.0..=10.0)).changed();
+            changed |= blend(ui, bond_color_blend);
+        }
+        RepParams::Licorice { bond_radius, bond_color_blend } => {
+            changed |= rows.row(ui, "Bond radius (nm)", ValueSlider::new(bond_radius, 0.005..=0.10)).changed();
+            changed |= blend(ui, bond_color_blend);
+        }
+        RepParams::BallAndStick { sphere_scale, bond_radius, bond_smoothing, bond_color_blend } => {
+            changed |= rows.row(ui, "Sphere scale", ValueSlider::new(sphere_scale, 0.05..=0.6)).changed();
+            changed |= rows.row(ui, "Bond radius (nm)", ValueSlider::new(bond_radius, 0.005..=0.05)).changed();
+            changed |= rows.row(ui, "Fluid bonds", ValueSlider::new(bond_smoothing, 0.0..=1.0))
+                .on_hover_text("0 gives straight bonds. 1 gives broad, smooth spline joins. Bond radius sets the narrow waist.").changed();
+            changed |= blend(ui, bond_color_blend);
+        }
+        RepParams::Cartoon { coil_radius, ribbon_width, ribbon_thickness, bevel_height, subdivisions, .. } => {
+            changed |= rows.row(ui, "Coil radius (nm)", ValueSlider::new(coil_radius, 0.02..=0.08)).changed();
+            changed |= rows.row(ui, "Ribbon width (nm)", ValueSlider::new(ribbon_width, 0.05..=0.35)).changed();
+            changed |= rows.row(ui, "Ribbon thickness (nm)", ValueSlider::new(ribbon_thickness, 0.02..=0.10)).changed();
+            changed |= rows.row(ui, "Bevel height (nm)", ValueSlider::new(bevel_height, 0.0..=0.05))
+                .on_hover_text("Height of edge ridges above the ribbon surface. Set to 0 to hide them.").changed();
+            changed |= rows.row(ui, "Spline subdivisions", ValueSlider::new(subdivisions, 4..=24))
+                .on_hover_text("Number of spline intervals per residue at full detail.").changed();
+        }
+        RepParams::Surface { probe, quality, smoothing } => {
+            changed |= rows.row(ui, "Probe radius (nm)", ValueSlider::new(probe, 0.0..=0.3)).changed();
+            changed |= rows.row(ui, "Quality", ValueSlider::new(quality, 0..=4)).changed();
+            changed |= rows.row(ui, "Smoothing", ValueSlider::new(smoothing, 0..=5)).changed();
+        }
+        RepParams::Interactions { .. } => {}
+    }
     changed
 }
 

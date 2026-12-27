@@ -316,25 +316,21 @@ impl App {
                         changed = true;
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     ui.add_space(22.0);
-                    let edited = match mesh.state.style {
-                        MeshStyle::Points => {
-                            ui.label("Point size (px)");
-                            ui.add(egui::Slider::new(&mut mesh.state.point_size, 1.0..=10.0)).changed()
-                        }
-                        MeshStyle::Wireframe => {
-                            ui.label("Line width (px)");
-                            ui.add(egui::Slider::new(&mut mesh.state.line_width, 1.0..=10.0)).changed()
-                        }
-                        MeshStyle::Surface => {
-                            ui.label("Smoothing");
-                            ui.add(egui::Slider::new(&mut mesh.state.smoothing, 0..=5))
-                                .on_hover_text("Smooth the surface geometry; 0 preserves the imported positions and normals")
-                                .changed()
-                        }
-                    };
-                    if edited { mesh.dirty = true; changed = true; }
+                    ui.vertical(|ui| {
+                        let rows = SliderRows::new(ui, "Point size (px)");
+                        let edited = match mesh.state.style {
+                            MeshStyle::Points =>
+                                rows.row(ui, "Point size (px)", ValueSlider::new(&mut mesh.state.point_size, 1.0..=10.0)),
+                            MeshStyle::Wireframe =>
+                                rows.row(ui, "Line width (px)", ValueSlider::new(&mut mesh.state.line_width, 1.0..=10.0)),
+                            MeshStyle::Surface =>
+                                rows.row(ui, "Smoothing", ValueSlider::new(&mut mesh.state.smoothing, 0..=5))
+                                    .on_hover_text("Set to 0 to preserve the imported positions and normals."),
+                        };
+                        if edited.changed() { mesh.dirty = true; changed = true; }
+                    });
                 });
             });
         }

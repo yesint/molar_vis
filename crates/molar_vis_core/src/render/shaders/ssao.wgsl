@@ -1,8 +1,7 @@
 // Screen-space ambient occlusion. A fullscreen pass reads the scene depth and,
 // for each pixel, estimates how occluded it is by nearby geometry. A view-space
 // tangent plane from the smooth normal buffer rejects the pixel's own tilted surface;
-// only neighbours above that plane occlude it. The AO factor is written back to
-// the color target with a **multiply** blend, darkening crevices. A fixed spiral
+// only neighbours above that plane occlude it. A fixed spiral
 // kernel avoids noise. Enough samples are essential on concave ribbons: a sparse
 // kernel imprints overlapping copies of the silhouette as polygon-shaped patches.
 
@@ -10,18 +9,20 @@ struct Ssao {
     proj: mat4x4<f32>,
     inv_proj: mat4x4<f32>,
     shadow_matrix: mat4x4<f32>, // view space -> light clip space
-    params: vec4<f32>,          // radius, bias, strength, perspective(1/0)
-    misc: vec4<f32>,            // render_w, render_h, _, _
+    params: vec4<f32>,          // radius, bias, ambient AO weight, perspective(1/0)
+    misc: vec4<f32>,            // render_w, render_h, shadow texel, diffuse AO weight
     shadow_params: vec4<f32>,   // strength, bias, enabled, _
     cue: vec4<f32>,             // depth cue near, far, strength, mode
-    fog: vec4<f32>,             // transparent-background fog fade (1/0), _, _, _
+    fog: vec4<f32>,
+    lighting: LightingFrame,
+    fog_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var depth_tex: texture_depth_2d;
 @group(0) @binding(1) var<uniform> u: Ssao;
 @group(0) @binding(2) var shadow_map: texture_depth_2d;
 @group(0) @binding(3) var shadow_samp: sampler_comparison;
-@group(0) @binding(4) var normal_tex: texture_2d<f32>;
+@group(0) @binding(4) var normal_tex: texture_2d<u32>;
 
 // Cast-shadow test: project the view-space point into the light's clip space and
 // compare against the shadow map (disk PCF). Returns 1 (lit) … `1-strength`
@@ -104,6 +105,35 @@ fn view_pos(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return c.xyz / c.w;
 }
 
+// Screen-space preview. Only count a hit near the sampled segment.
+// Hidden and off-screen depth is unknown, so it cannot block the light.
+fn local_preview(p: vec3<f32>, n: vec3<f32>, record: vec4<u32>, base: vec3<f32>) -> vec3<f32> {
+    if (u.lighting.params.w < 0.5) { return vec3<f32>(0.0); }
+    let field = local_field(p, n, record.y >> 16u, -1.0);
+    var flux = field.total;
+    if (u.shadow_params.z > 0.5 && u.shadow_params.x > 0.0 && field.weight > 0.0) {
+        let length_nm = length(field.delta);
+        let reach = max(0.0, length_nm - field.radius - 0.01);
+        for (var i = 1u; i <= 12u && reach > 0.0; i++) {
+            let q = p + n * 0.01 + field.delta * (f32(i) * reach / (13.0 * length_nm));
+            let clip = u.proj * vec4<f32>(q, 1.0);
+            let uv = clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5;
+            if (clip.w <= 0.0 || any(uv < vec2<f32>(0.0)) || any(uv >= vec2<f32>(1.0))) { break; }
+            let xy = vec2<i32>(uv * u.misc.xy);
+            let depth = textureLoad(depth_tex, xy, 0);
+            if (depth >= 1.0) { continue; }
+            let blocker = textureLoad(normal_tex, xy, 0);
+            if ((blocker.w >> 24u) != 2u) { continue; }
+            let gap = view_pos((vec2<f32>(xy) + 0.5) / u.misc.xy, depth).z - q.z;
+            if (gap > 0.012 && gap < 0.12) {
+                flux -= field.selected * u.shadow_params.x;
+                break;
+            }
+        }
+    }
+    return local_response(base, unpack_material(record.z).y, flux);
+}
+
 const N: i32 = i32(AO_KERNEL_SIZE);
 
 @fragment
@@ -116,21 +146,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // Derivatives need every fragment in the quad, including background pixels.
     let depth_normal = cross(dpdx(p), dpdy(p));
     if (depth >= 1.0) {
-        return vec4<f32>(1.0); // background: no occlusion
+        discard; // preserve the backdrop
     }
 
     // Screen-space depth alone cannot compare `q.z > p.z`: half of every tilted
     // plane is closer to the camera and would falsely occlude itself. Use the same
     // smooth normals as lighting; depth derivatives are only a fallback.
-    let normal_sample = textureLoad(normal_tex, coord, 0);
-    // Over a transparent background, fog fades the nearest opaque surface's coverage
-    // (as the ray tracer does), except on unfogged materials (`normal_tag` -1). The color
-    // is premultiplied, so scaling RGB and alpha together is correct. Fading here, after
-    // the depth test, keeps it independent of draw order.
-    let fade = select(1.0 - depth_cue_amount(-p.z, u.cue) * u.fog.x, 1.0, normal_sample.w < -0.5);
-    // Flat outline surfaces remain flat even in scenes with AO/cast shadows.
-    if (normal_sample.w < 0.5) { return vec4<f32>(fade); }
-    let stored_normal = normal_sample.xyz;
+    let record = textureLoad(normal_tex, coord, 0);
+    let kind = record.w >> 24u;
+    let tag = normal_tag(record.z);
+    if (kind == 1u || tag < 0.0) { discard; } // unfogged paths and contours
+    // Fade premultiplied coverage after the depth test, once per visible surface.
+    let fade = 1.0 - depth_cue_amount(-p.z, u.cue) * u.fog.x;
+    let base = unpack4x8unorm(record.w).rgb;
+    if (kind == 0u) { return vec4<f32>(base * fade, fade); }
+    let stored_normal = vec3<f32>(unpack2x16float(record.x), unpack2x16float(record.y).x);
     var normal = stored_normal;
     let stored_len = length(stored_normal);
     if (stored_len <= 0.5) {
@@ -140,10 +170,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     normal = select(vec3<f32>(0.0, 0.0, 1.0), normal / max(normal_len, 1e-12), normal_len > 1e-8);
     let view_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(-p), u.params.w > 0.5);
     if (dot(normal, view_dir) < 0.0) { normal = -normal; }
-    let local_ao = normal_sample.w > 1.5 && u.misc.w < 0.5;
-    let radius = select(u.params.x, 0.16, local_ao);
+    if (tag < 0.5) {
+        let color = rig_shading(base, normal, view_dir, record.z, u.lighting, 1.0, vec3<f32>(0.0))
+            + local_preview(p, normal, record, base);
+        return vec4<f32>(depth_cue(color, -p.z, u.cue, u.fog_color) * fade, fade);
+    }
+    let radius = u.params.x;
     let bias = u.params.y;
-    let strength = select(u.params.z, 0.35, local_ao);
+    let strength = u.params.z;
     let persp = u.params.w > 0.5;
     // World radius → uv radius (per axis) via the projection scale. Orthographic
     // doesn't shrink with distance; perspective divides by eye-space depth.
@@ -170,8 +204,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let above = smoothstep(bias, bias + max(0.1 * radius, 1e-4), height);
         occ += range * above;
     }
-    let ao = clamp(1.0 - (occ / f32(N)) * strength, 0.0, 1.0);
-    // Combine with the cast-shadow factor; both darken the color via multiply blend.
-    let f = ao * shadow_factor(p, normal);
-    return vec4<f32>(f * fade, f * fade, f * fade, fade);
+    // A projected disk undercounts the blocked hemisphere around thin sheets.
+    // Amplify small coverages while preserving the endpoints.
+    let open = 1.0 - occ / f32(N);
+    let blocked = 1.0 - open * open * open * open;
+    let ao = contact_visibility(blocked, vec2<f32>(strength, u.misc.w));
+    let ambient = base * unpack_material(record.z).x * ao.ambient;
+    let color = rig_shading(base * ao.diffuse, normal, view_dir, record.z, u.lighting, shadow_factor(p, normal), ambient)
+        + local_preview(p, normal, record, base);
+    let outlined = apply_outline(color, normal, view_dir, record.z);
+    return vec4<f32>(depth_cue(outlined, -p.z, u.cue, u.fog_color) * fade, fade);
 }

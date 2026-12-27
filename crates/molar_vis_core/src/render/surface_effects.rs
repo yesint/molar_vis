@@ -112,9 +112,9 @@ impl Overlay {
         }
         if glow {
             self.bloom.get_or_insert_with(|| Bloom {
-                reduce: Self::pipeline(device, &self.shader, "fs_reduce", NORMAL_FORMAT),
-                horizontal: Self::pipeline(device, &self.shader, "fs_horizontal", NORMAL_FORMAT),
-                vertical: Self::pipeline(device, &self.shader, "fs_vertical", NORMAL_FORMAT),
+                reduce: Self::pipeline(device, &self.shader, "fs_reduce", wgpu::TextureFormat::Rgba16Float),
+                horizontal: Self::pipeline(device, &self.shader, "fs_horizontal", wgpu::TextureFormat::Rgba16Float),
+                vertical: Self::pipeline(device, &self.shader, "fs_vertical", wgpu::TextureFormat::Rgba16Float),
                 light: Self::pipeline(device, &self.shader, "fs_light", self.format),
                 sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                     mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear,
@@ -123,7 +123,7 @@ impl Overlay {
             });
             let reduced = size.map(|n| n.div_ceil(2 * scale));
             if self.blur.as_ref().is_none_or(|[v, _]| v.texture().width() != reduced[0] || v.texture().height() != reduced[1]) {
-                self.blur = Some(std::array::from_fn(|_| image(device, reduced, NORMAL_FORMAT,
+                self.blur = Some(std::array::from_fn(|_| image(device, reduced, wgpu::TextureFormat::Rgba16Float,
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING)));
             }
         } else {
@@ -178,7 +178,7 @@ fn fullscreen(device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder,
 #[derive(Default)]
 pub(super) struct Effects {
     glow: bool,
-    emission: bool,
+    pub emission: bool,
     pub mask: bool,
     pub depth_outline: u32,
 }
@@ -205,7 +205,7 @@ pub(super) fn effects(scene: &Scene, transparent: bool) -> Effects {
     if count == 1 && !transparent && !boxes && !fx.glow {
         fx.depth_outline = outline;
     } else {
-        fx.mask = outline != 0 || fx.glow || fx.emission;
+        fx.mask = outline != 0 || fx.glow;
     }
     fx
 }
@@ -232,28 +232,15 @@ impl DepthOutline {
 }
 
 pub(super) struct RasterMask {
-    layout: wgpu::BindGroupLayout,
-    lights: wgpu::Buffer,
     sphere: wgpu::RenderPipeline,
     cylinder: wgpu::RenderPipeline,
     line: wgpu::RenderPipeline,
     mesh: wgpu::RenderPipeline,
-    cartoon_light: wgpu::RenderPipeline,
     point: wgpu::RenderPipeline,
 }
 
 impl RasterMask {
-    fn new(device: &wgpu::Device, env: Option<&wgpu::BindGroupLayout>) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("emission-mask"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true, min_binding_size: camera_binding_size() },
-                count: None,
-            }, emitters::layout(wgpu::ShaderStages::VERTEX_FRAGMENT)],
-        });
-        let cam = &layout;
+    fn new(device: &wgpu::Device, cam: &wgpu::BindGroupLayout, env: Option<&wgpu::BindGroupLayout>) -> Self {
         let colors = &[Some(wgpu::ColorTargetState {
             format: MASK_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL,
         })];
@@ -264,16 +251,13 @@ impl RasterMask {
             point: point::build_pipeline(device, DEPTH_FORMAT, cam, colors, true, cmp, "fs_mask", None),
             line: line::build_pipeline(device, DEPTH_FORMAT, cam, colors, true, cmp, "fs_mask", None),
             mesh: mesh::build_pipeline(device, DEPTH_FORMAT, cam, colors, true, cmp, "fs_mask", None),
-            cartoon_light: mesh::build_pipeline(device, DEPTH_FORMAT, cam, colors, true, cmp, "fs_cartoon_light", None),
-            layout, lights: emitters::buffer(device),
         }
     }
 }
 
 pub(super) struct Draws<'a> {
-    items: Vec<(&'a RepGpu, u32, bool)>,
+    items: Vec<(&'a RepGpu, u32)>,
     outlines: Vec<u32>,
-    lights: emitters::Samples,
 }
 
 // One uniform per visible representation and image. Keep the usual camera
@@ -282,67 +266,38 @@ pub(super) fn draws<'a>(scene: &'a Scene, images: &[Vec<Vec<u32>>], cameras: &mu
     -> Draws<'a> {
     let mut draws = Vec::new();
     let mut outlines = Vec::new();
-    let mut lights = emitters::Samples::default();
-    let mut add = |gpu: &'a RepGpu, material: crate::material::Material, indices: &[u32], cartoon: bool| {
+    let mut add = |gpu: &'a RepGpu, material: crate::material::Material, indices: &[u32]| {
         outlines.push(material.outline_word());
-        let word = material.light_word();
-        // Keep the uniform exactly representable. An emission-only source needs
-        // a nonzero tag so it does not receive its own reflected light.
-        let mask_word = (word & 0x00ff_ffff).max(u32::from(word != 0));
+        // The tint and glow occupy 24 bits, exactly representable in f32.
+        let mask_word = material.light_word() & 0x00ff_ffff;
         for &idx in indices {
             let mut camera = cameras[idx as usize];
             camera.depth_range[2] = outlines.len() as f32;
             camera.depth_range[3] = mask_word as f32;
-            draws.push((gpu, cameras.len() as u32, cartoon && word == 0));
+            draws.push((gpu, cameras.len() as u32));
             cameras.push(camera);
         }
     };
     for (mol, indices) in scene.molecules.iter().zip(images).filter(|(m, _)| m.visible) {
         for (rep, imgs) in mol.reps.iter().zip(indices) {
             if rep.visible && !rep.params.has_glowing_path() {
-                add(&rep.gpu, rep.material, imgs, rep.kind == crate::geometry::RepKind::Cartoon);
-                if rep.material.emits() {
-                    let samples = rep.gpu.emitters.get_or_init(|| rep.displayed_geometry()
-                        .map(emitters::Samples::from_geometry).unwrap_or_default());
-                    if let Some([a, b, c]) = mol.lattice_vectors() {
-                        for offset in rep.periodic.offsets(a, b, c) {
-                            lights.append(samples, rep.material, offset);
-                        }
-                    } else {
-                        lights.append(samples, rep.material, Vec3::ZERO);
-                    }
-                }
+                add(&rep.gpu, rep.material, imgs);
             }
         }
         for mesh in mol.meshes.iter().filter(|m| m.state.visible) {
-            add(&mesh.gpu, mesh.state.material, &[0], false);
-            if mesh.state.material.emits() {
-                let samples = mesh.gpu.emitters.get_or_init(||
-                    emitters::Samples::from_geometry(mesh.draw_geometry().as_ref()));
-                lights.append(samples, mesh.state.material, Vec3::ZERO);
-            }
+            add(&mesh.gpu, mesh.state.material, &[0]);
         }
     }
-    Draws { items: draws, outlines, lights }
+    Draws { items: draws, outlines }
 }
 
 impl SceneRenderer {
     pub(super) fn surface_effects(&mut self, rs: &RenderState, encoder: &mut wgpu::CommandEncoder,
-        draws: &Draws<'_>, view: Mat4, scale: u32, effects: Effects, transparent_bg: bool) {
+        draws: &Draws<'_>, scale: u32, effects: Effects, transparent_bg: bool) {
         let device = &rs.device;
         let size = self.targets.size;
         let pipes = self.mask_pipelines.get_or_insert_with(||
-            RasterMask::new(device, self.envelope_bgl.as_ref()));
-        draws.lights.upload(&rs.queue, &pipes.lights, view);
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("emission-mask"), layout: &pipes.layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &self.camera_buf, offset: 0, size: camera_binding_size(),
-                }) },
-                wgpu::BindGroupEntry { binding: 11, resource: pipes.lights.as_entire_binding() },
-            ],
-        });
+            RasterMask::new(device, &self.camera_bgl, self.envelope_bgl.as_ref()));
         let fx = self.overlay.get_or_insert_with(|| Overlay::new(device, self.color_format, size, false));
         fx.prepare(rs, size, &draws.outlines, scale, effects.glow, transparent_bg);
         {
@@ -363,13 +318,13 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
-            for &(gpu, cam, cartoon) in &draws.items {
+            for &(gpu, cam) in &draws.items {
                 if let Some(env) = gpu.envelope.as_ref().or(self.empty_envelope.as_ref()) {
                     pass.set_bind_group(1, &env.binding, &[]);
                 }
-                pass.set_bind_group(0, &bindings, &[cam * CAMERA_STRIDE as u32]);
+                pass.set_bind_group(0, &self.camera_bind_group, &[cam * CAMERA_STRIDE as u32]);
                 gpu.draw_primitives(&mut pass, &pipes.point, &pipes.sphere, &pipes.cylinder, &pipes.line);
-                gpu.draw_mesh(&mut pass, if effects.emission && cartoon { &pipes.cartoon_light } else { &pipes.mesh });
+                gpu.draw_mesh(&mut pass, &pipes.mesh);
             }
         }
         fx.composite(device, encoder, &self.targets.color_view);

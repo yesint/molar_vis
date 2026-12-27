@@ -517,55 +517,8 @@ pub(super) fn tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, t
     changed
 }
 
-/// A compact spinbox: a `DragValue` flanked by `−`/`+` step buttons that
-/// decrement/increment by one (clamped to `range`). The value can still be dragged
-/// or typed directly in the middle field. Returns true if it changed this frame.
-pub(super) fn spin_value<T: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut T, range: std::ops::RangeInclusive<T>) -> bool {
-    let (min, max) = (*range.start(), *range.end());
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        let step = egui::vec2(20.0, 0.0);
-        if ui
-            .add_enabled(*value > min, egui::Button::new("−").min_size(step))
-            .clicked()
-        {
-            *value = T::from_f64((value.to_f64() - 1.0).max(min.to_f64()));
-            changed = true;
-        }
-        changed |= ui
-            .add(egui::DragValue::new(value).range(range.clone()))
-            .changed();
-        if ui
-            .add_enabled(*value < max, egui::Button::new("+").min_size(step))
-            .clicked()
-        {
-            *value = T::from_f64((value.to_f64() + 1.0).min(max.to_f64()));
-            changed = true;
-        }
-    });
-    changed
-}
-
-/// A value slider with a numeric edit box beside it (the "[slider] [edit]"
-/// pattern), both bound to the same value; `enabled` greys both out.
-pub(super) fn slider_with_edit(
-    ui: &mut egui::Ui,
-    v: &mut f32,
-    range: std::ops::RangeInclusive<f32>,
-    enabled: bool,
-) {
-    ui.horizontal(|ui| {
-        ui.add_enabled(
-            enabled,
-            egui::Slider::new(v, range.clone()).show_value(false),
-        );
-        ui.add_enabled(
-            enabled,
-            egui::DragValue::new(v).speed(0.01).range(range).fixed_decimals(2),
-        );
-    });
-}
+mod slider;
+pub(super) use slider::{spin_value, SliderRows, ValueSlider};
 
 pub(super) const COLOR_PICKER_WIDTH: f32 = 230.0;
 pub(super) const COLOR_SWATCH_GAP: f32 = 3.0;
@@ -666,7 +619,7 @@ fn color_gradient_mesh(
     mesh
 }
 
-/// KDE-style hue/saturation field and a vertical brightness slider, with RGB editing
+/// Hue/saturation field and a brightness slider, with RGB editing
 /// and a preview. Remember hue/saturation while the chosen color is black/gray.
 pub(super) fn free_color_picker(ui: &mut egui::Ui, color: &mut egui::Color32) -> bool {
     use egui::ecolor::HsvaGamma;
@@ -698,19 +651,19 @@ pub(super) fn free_color_picker(ui: &mut egui::Ui, color: &mut egui::Color32) ->
         .map(|(_, hsv)| hsv)
         .unwrap_or_else(|| HsvaGamma::from(*color));
     hsv.a = 1.0;
-    let field = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - 28.0, rect.bottom()));
-    let value_bar = egui::Rect::from_min_max(
-        egui::pos2(field.right() + 8.0, rect.top()),
-        egui::pos2(rect.right() - 6.0, rect.bottom()),
-    );
+    let field = rect;
     if let Some(pointer) = response.interact_pointer_pos() {
-        let origin = ui.input(|input| input.pointer.press_origin()).unwrap_or(pointer);
-        if origin.x > field.right() + 4.0 {
-            hsv.v = (1.0 - (pointer.y - value_bar.top()) / value_bar.height()).clamp(0.0, 1.0);
-        } else {
-            hsv.h = (1.0 - (pointer.x - field.left()) / field.width()).clamp(0.0, 1.0);
-            hsv.s = (1.0 - (pointer.y - field.top()) / field.height()).clamp(0.0, 1.0);
-        }
+        hsv.h = (1.0 - (pointer.x - field.left()) / field.width()).clamp(0.0, 1.0);
+        hsv.s = (1.0 - (pointer.y - field.top()) / field.height()).clamp(0.0, 1.0);
+        *color = hsv.into();
+    }
+    let (value_bar, _) = ui.allocate_exact_size(egui::vec2(COLOR_PICKER_WIDTH, 8.0), egui::Sense::hover());
+    let mut brightness = (hsv.v * 100.0).round() as u32;
+    let rows = SliderRows::with_width(ui, "Value", COLOR_PICKER_WIDTH);
+    if rows.row(ui, "Value", ValueSlider::new(&mut brightness, 0..=100))
+        .on_hover_text("Brightness in percent").changed()
+    {
+        hsv.v = brightness as f32 * 0.01;
         *color = hsv.into();
     }
     ui.ctx().data_mut(|data| data.insert_temp(cache_id, (*color, hsv)));
@@ -719,8 +672,8 @@ pub(super) fn free_color_picker(ui: &mut egui::Ui, color: &mut egui::Color32) ->
         ui.painter().add(egui::Shape::mesh(color_gradient_mesh(field, 48, 24, |x, y| {
             HsvaGamma { h: 1.0 - x, s: 1.0 - y, ..hsv }.into()
         })));
-        ui.painter().add(egui::Shape::mesh(color_gradient_mesh(value_bar, 1, 32, |_, y| {
-            HsvaGamma { v: 1.0 - y, ..hsv }.into()
+        ui.painter().add(egui::Shape::mesh(color_gradient_mesh(value_bar, 32, 1, |x, _| {
+            HsvaGamma { v: x, ..hsv }.into()
         })));
         for area in [field, value_bar] {
             ui.painter().rect_stroke(area, 0.0, ui.visuals().widgets.noninteractive.bg_stroke,
@@ -733,12 +686,8 @@ pub(super) fn free_color_picker(ui: &mut egui::Ui, color: &mut egui::Color32) ->
                 painter.line_segment([center - delta, center + delta], egui::Stroke::new(width, ink));
             }
         }
-        let y = value_bar.bottom() - hsv.v * value_bar.height();
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![egui::pos2(value_bar.right(), y), egui::pos2(rect.right(), y - 4.0),
-                egui::pos2(rect.right(), y + 4.0)],
-            ui.visuals().text_color(), egui::Stroke::NONE,
-        ));
+        let x = value_bar.left() + hsv.v * value_bar.width();
+        ui.painter().vline(x, value_bar.y_range(), egui::Stroke::new(1.5_f32, ui.visuals().text_color()));
     }
     if *color != before {
         response.mark_changed();
@@ -916,8 +865,13 @@ mod free_color_picker_tests {
                 _ => None,
             }).collect();
             assert_eq!(gradients.len(), 2);
-            let (field, brightness) = (gradients[0], gradients[1]);
-            assert!((brightness.right() + 6.0 - field.left() - COLOR_PICKER_WIDTH).abs() < 0.1);
+            let field = gradients[0];
+            assert_eq!(field.width(), COLOR_PICKER_WIDTH);
+            let brightness = output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.top() > gradients[1].bottom() &&
+                    r.rect.height() < 15.0 && r.rect.width() > 45.0 => Some(r.rect),
+                _ => None,
+            }).expect("brightness slider");
             let click = |color: &mut egui::Color32, pos| {
                 for pressed in [true, false] {
                     frame(color, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton {
@@ -928,11 +882,11 @@ mod free_color_picker_tests {
             };
             click(&mut color, egui::pos2(field.center().x, field.top() + 0.01));
             assert!(color.r() < 80 && color.g() > 250 && color.b() > 250);
-            click(&mut color, egui::pos2(brightness.center().x, brightness.bottom() - 0.001));
+            click(&mut color, brightness.left_center() + egui::vec2(1.0, 0.0));
             assert_eq!(color, egui::Color32::BLACK);
             click(&mut color, egui::pos2(field.left() + field.width() * 2.0 / 3.0, field.top() + 0.01));
             assert_eq!(color, egui::Color32::BLACK);
-            click(&mut color, egui::pos2(brightness.center().x, brightness.top() + 0.01));
+            click(&mut color, brightness.right_center() - egui::vec2(1.0, 0.0));
             assert!(color.g() > 250 && color.r() < 80 && color.b() < 80);
         }
     }

@@ -133,7 +133,7 @@ pub struct RtScene {
     // Exclusive upper bound of each primitive range, then the packed emission, glow and tint.
     owners: Vec<[u32; 4]>,
     outlines: Vec<u32>,
-    lights: super::emitters::Samples,
+    lights: super::emitters::Sources,
 }
 
 impl RtScene {
@@ -314,7 +314,7 @@ impl RtScene {
                     let geom = crate::app::build::build_interactions(scene, mi, ri);
                     if !rep.params.has_glowing_path() && rep.material.emits() {
                         let samples = super::emitters::Samples::from_geometry(geom.as_ref());
-                        for &offset in &offsets { self.lights.append(&samples, rep.material, offset); }
+                        for &offset in &offsets { self.lights.append(&samples, rep.material, offset, self.owners.len() as u32 + 1); }
                     }
                     for &off in &offsets {
                         for seg in geom.lines.chunks_exact(2) {
@@ -382,7 +382,7 @@ impl RtScene {
 
                 if rep.material.emits() {
                     let samples = super::emitters::Samples::from_geometry(crate::geometry::GeometryRef { ..geom });
-                    for &offset in &offsets { self.lights.append(&samples, rep.material, offset); }
+                    for &offset in &offsets { self.lights.append(&samples, rep.material, offset, self.owners.len() as u32 + 1); }
                 }
                 let has_envelope = super::envelope::needed_primitives(geom.spheres, geom.cylinders);
                 for &off in &offsets {
@@ -481,7 +481,7 @@ impl RtScene {
                 let geom = mesh.draw_geometry();
                 if mesh.state.material.emits() {
                     let samples = super::emitters::Samples::from_geometry(geom.as_ref());
-                    self.lights.append(&samples, mesh.state.material, Vec3::ZERO);
+                    self.lights.append(&samples, mesh.state.material, Vec3::ZERO, self.owners.len() as u32 + 1);
                 }
                 for point in &geom.points {
                     let sphere = point_sphere(point, Vec3::ZERO, view);
@@ -621,7 +621,7 @@ impl RtView {
 fn point_sphere(point: &crate::render::PointInstance, offset: Vec3, view: RtView) -> GpuSphere {
     let p = Vec3::from(point.pos) + offset;
     let radius = (0.5 * point.size * view.world_per_px(p)).max(1e-5);
-    GpuSphere { c: [p.x, p.y, p.z, radius], m: [point.color, 0xff, 0, 0] }
+    GpuSphere { c: [p.x, p.y, p.z, radius], m: [point.color, 0xff, 0, 1] }
 }
 
 /// One line segment as a thin capsule: the pixel width becomes a world radius at the traced
@@ -973,20 +973,18 @@ pub struct RtUniform {
     pub inv_view_proj: [[f32; 4]; 4],
     pub view: [[f32; 4]; 4],
     pub proj: [[f32; 4]; 4],
-    /// World space -> light clip space; shared with the raster shadow camera.
-    pub shadow_matrix: [[f32; 4]; 4],
-    /// World-space displacements of one shadow-map texel along its axes.
+    /// Orthonormal basis for the finite key light in world space.
     pub shadow_u: [f32; 4],
     pub shadow_v: [f32; 4],
     pub bg_top: [f32; 4],
     pub bg_bottom: [f32; 4],
-    /// Near, far, direct emission fraction, active owner count.
+    /// Near, far, spare, active owner count.
     pub depth_range: [f32; 4],
     /// xyz = eye world pos; w = perspective flag (1 persp / 0 ortho).
     pub eye: [f32; 4],
     /// xyz = world-space direction toward the key light (shadow ray).
     pub light_dir: [f32; 4],
-    /// radius (nm), bias, strength, enabled.
+    /// radius (nm), bias, ambient AO weight, diffuse AO weight.
     pub ao: [f32; 4],
     /// strength, world-space bias (nm), enabled, softness.
     pub shadow: [f32; 4],
@@ -1002,6 +1000,7 @@ pub struct RtUniform {
     /// Progressive accumulation: prior_total_samples, reset(0/1), _, _. Set by `render`.
     pub accum: [u32; 4],
     pub path_animation: [f32; 4],
+    pub(super) lighting: super::LightingFrame,
 }
 
 /// GPU ray-tracing resources (compute tracer + fullscreen resolve). Created only on a
@@ -1031,8 +1030,8 @@ struct PreparedMolecule {
     id: crate::scene::MolId,
     show_box: bool,
     box_matrix: Option<[u32; 9]>,
-    reps: Vec<(usize, u64, crate::scene::PeriodicParams, u32, u32)>,
-    meshes: Vec<(usize, u64)>,
+    reps: Vec<(usize, u64, crate::scene::PeriodicParams, u32, u32, crate::material::LightEffects)>,
+    meshes: Vec<(usize, u64, crate::material::LightEffects, u32)>,
 }
 impl PreparedKey {
     fn new(scene: &Scene, view: RtView, dashed: bool) -> Option<Self> {
@@ -1052,14 +1051,14 @@ impl PreparedKey {
                 rep.cached_geometry(dashed)?;
                 view_dependent |= rep.geometry_view_dependent
                     || (box_matrix.is_some() && rep.periodic.show_box);
-                reps.push((index, rep.geometry_revision, rep.periodic, rep.material.light_word(), rep.material.outline_word()));
+                reps.push((index, rep.geometry_revision, rep.periodic, rep.material.light_word(), rep.material.outline_word(), rep.material.options().light));
             }
             view_dependent |= box_matrix.is_some() && mol.show_box;
             let mut meshes = Vec::new();
             for (index, mesh) in mol.meshes.iter().enumerate().filter(|(_, m)| m.state.visible) {
                 if mesh.dirty { return None; }
                 view_dependent |= mesh.state.style != crate::mesh::MeshStyle::Surface;
-                meshes.push((index, mesh.revision));
+                meshes.push((index, mesh.revision, mesh.state.material.options().light, mesh.state.material.outline_word()));
             }
             molecules.push(PreparedMolecule { id: mol.id, show_box: mol.show_box, box_matrix, reps, meshes });
         }
@@ -1239,18 +1238,6 @@ impl Raytracer {
         let resolve_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt-resolve-bgl"),
             entries: &[
-                // The uniform (binding 0) so `fs_resolve` can read the GI flag (U.bg.w) and
-                // pick its tonemap (clamp for tier-1, ACES for GI).
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -1514,10 +1501,6 @@ impl Raytracer {
                     layout: &self.resolve_bgl,
                     entries: &[
                         wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: self.uniform_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
                             binding: 8,
                             resource: wgpu::BindingResource::TextureView(&accums[read_idx].1),
                         },
@@ -1527,16 +1510,7 @@ impl Raytracer {
         }
     }
 
-    /// Tiled, multi-submit converged render: trace `total_samples` paths/pixel by sweeping the
-    /// image in `TILE`×`TILE` blocks over many short GPU submits (a bounded sample-chunk per
-    /// block, polling between submits), then resolve once into `target`. Keeping each submit
-    /// well under the driver's command-timeout is what stops a huge scene from hanging a
-    /// single whole-image dispatch and **losing the device** (the reported crash). The sole
-    /// trace entry point — drives both the "Save image" file render and the R-key viewport
-    /// still (`SceneRenderer::render_raytrace_still`).
-    /// Resolve the current running average (`read_idx`) into `target`, tonemapped per the GI
-    /// flag (`fs_resolve`). The accumulator at `read_idx` always holds a *complete* image (the
-    /// last finished sample-chunk), so this is seam-free even mid-chunk.
+    /// Resolve the most recent complete sample batch, including during a tiled render.
     fn resolve_into(&self, rs: &RenderState, target: &wgpu::TextureView) {
         #[cfg(test)]
         self.resolve_count.set(self.resolve_count.get() + 1);
@@ -1593,10 +1567,13 @@ impl Raytracer {
             return;
         }
         let mut uniform = uniform;
-        let mask_sweep = self.has_glow || self.has_emission || self.outlines.iter().any(|&w| w != 0);
+        if self.has_emission {
+            uniform.lighting.params[3] = 1.0;
+            uniform.depth_range[3] = self.outlines.len() as f32;
+        }
+        let mask_sweep = self.has_glow || self.outlines.iter().any(|&w| w != 0);
         if mask_sweep {
             uniform.depth_range[3] = self.outlines.len() as f32;
-            uniform.depth_range[2] = if self.has_emission { 1.0 - uniform.bg[3] } else { 0.0 };
             let device = &rs.device;
             let pipeline = self.mask_pipeline.get_or_insert_with(||
                 mask_pipeline(device, &self.module, &self.trace_bgl));
@@ -1624,7 +1601,7 @@ impl Raytracer {
         const AO_RAYS: u32 = 4; // must match raytrace.wgsl
         const SHADOW_RAYS: u32 = 4; // must match raytrace.wgsl
         const RAY_BUDGET: u32 = 2_000_000;
-        let ao_on = uniform.ao[3] > 0.5;
+        let ao_on = uniform.ao[2] > 0.0 && uniform.bg[3] < 1.0;
         let shadow_on = uniform.shadow[2] > 0.5;
         let shadow_rays = if !shadow_on { 0 } else if uniform.shadow[3] > 0.0 { SHADOW_RAYS } else { 1 };
         // bg.w is the GI strength (0 = off); GI path-traces `GI_BOUNCES` extra bounces.
@@ -1636,6 +1613,10 @@ impl Raytracer {
         if self.has_transparent {
             const MAX_TRANSPARENT_LAYERS: u32 = 256; // same limit as cs_trace
             rays_per_sample += MAX_TRANSPARENT_LAYERS * (1 + gi_bounces) * (1 + u32::from(shadow_on));
+        }
+        if self.has_emission && shadow_on {
+            let layers = if self.has_transparent { 257 } else { 1 };
+            rays_per_sample += layers * (1 + gi_bounces);
         }
         let mut tile_size = TRACE_TILE;
         while tile_size * tile_size * rays_per_sample > RAY_BUDGET && tile_size > 8 {
@@ -2022,7 +2003,7 @@ fn test_traversal(@builtin(global_invocation_id) id: vec3<u32>) {
     let ray = test_rays[id.x];
     var flags = 0u;
     for (var opaque = 0u; opaque < 2u; opaque++) {
-        let actual = closest_hit_filtered(ray.origin.xyz, ray.direction.xyz, opaque == 1u);
+        let actual = closest_hit_filtered(ray.origin.xyz, ray.direction.xyz, opaque == 1u, false);
         let expected = closest_hit_filtered_reference(ray.origin.xyz, ray.direction.xyz, opaque == 1u);
         if (actual.prim != expected.prim || actual.t != expected.t || ((actual.prim >> 30u) == 2u && any(actual.uv != expected.uv))) { flags |= 1u << opaque; }
     }

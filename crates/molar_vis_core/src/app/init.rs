@@ -399,7 +399,7 @@ impl App {
         if let Ok(v) = std::env::var("MOLAR_VIS_DEBUG_AO") {
             camera.ao.enabled = true;
             if let Ok(s) = v.trim().parse::<f32>() {
-                camera.ao.strength = s.clamp(0.0, 1.0);
+                camera.ao.strength = s.clamp(0.0, Ao::MAX_STRENGTH);
             }
         }
         // Verification hook: MOLAR_VIS_DEBUG_GI[=strength] sets the global-illumination

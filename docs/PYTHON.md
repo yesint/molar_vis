@@ -172,7 +172,8 @@ vis.background_transparent()     # PNG renders get alpha 0 where empty; fog fade
 
 vis.axes(True, corner="top_left")            # orientation gizmo; corner optional
 vis.depth_cue(mode="exp2", strength=0.6, start=0.3)   # or mode="none" to disable
-vis.ambient_occlusion(True, strength=0.9, radius=0.4)
+vis.lighting(key_x=0.62, key_y=0.82, intensity=1.0, fill=0.24, indirect=0.0)  # main light from upper right
+vis.ambient_occlusion(True, strength=0.9, radius=0.4)  # strength 0–5, radius in nm
 vis.shadows(True, strength=0.6)
 ```
 

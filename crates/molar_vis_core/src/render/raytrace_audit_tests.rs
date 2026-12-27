@@ -50,7 +50,8 @@ fn zero_strength_shadow_shader_paired_benchmark() {
         camera.ao.enabled = true; camera.ao.strength = ao;
         camera.shadow.enabled = true; camera.shadow.strength = shadow;
         camera.shadow.softness = 0.7;
-        let uniform = SceneRenderer::rt_uniform(&camera,size[0],size[1],16,0,gi,2048);
+        camera.gi = gi;
+        let uniform = SceneRenderer::rt_uniform(&camera,size[0],size[1],16,0);
         let mut times = [Vec::new(),Vec::new()];
         let mut paired = Vec::new();
         for iteration in 0..36 {
@@ -117,7 +118,8 @@ fn progressive_resolve_parity_and_performance() {
             else { crate::camera::Projection::Orthographic };
         camera.ao.enabled = true;
         camera.shadow.enabled = true;
-        let uniform = SceneRenderer::rt_uniform(&camera, size[0], size[1], 2, 0, gi, 2048);
+        camera.gi = gi;
+        let uniform = SceneRenderer::rt_uniform(&camera, size[0], size[1], 2, 0);
         let targets = [[texture(size), texture(size)], [texture(size), texture(size)]];
         let views = targets.each_ref().map(|pair| pair.each_ref().map(|t| t.create_view(&Default::default())));
         for rt in &mut traces {
@@ -171,6 +173,7 @@ fn progressive_resolve_parity_and_performance() {
             assert_eq!(rt.resolve_count.get(), count + 1);
         }
     }
+    camera.gi = 0.0;
     camera.ao.enabled = false;
     camera.shadow.enabled = false;
     camera.projection = crate::camera::Projection::Orthographic;
@@ -178,7 +181,7 @@ fn progressive_resolve_parity_and_performance() {
     for (size, batch) in [([1536,1024],4), ([1536,1024],32), ([256,192],32)] {
         let targets = [texture(size), texture(size)];
         let views = targets.each_ref().map(|t| t.create_view(&Default::default()));
-        let uniform = SceneRenderer::rt_uniform(&camera, size[0], size[1], 64, 0, 0.0, 2048);
+        let uniform = SceneRenderer::rt_uniform(&camera, size[0], size[1], 64, 0);
         let mut times = [Vec::new(), Vec::new()];
         for iteration in 0..14 {
             for mode in if iteration % 2 == 0 { [0,1] } else { [1,0] } {

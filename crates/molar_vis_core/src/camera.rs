@@ -63,15 +63,18 @@ impl Default for DepthCue {
     }
 }
 
-/// Screen-space ambient occlusion: darken creases/contact points where geometry
-/// occludes nearby ambient light, adding depth/shape cues (off by default, like
-/// VMD). `radius` is the sampling radius in nm; `strength` scales the darkening.
+/// Scene-wide ambient occlusion in the viewport and ray tracer.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Ao {
     pub enabled: bool,
+    /// Values above 1 extend contact shading to diffuse key and fill light.
     pub strength: f32,
     /// World-space sampling radius (nm).
     pub radius: f32,
+}
+
+impl Ao {
+    pub const MAX_STRENGTH: f32 = 5.0;
 }
 
 impl Default for Ao {
@@ -87,7 +90,7 @@ impl Default for Ao {
 pub struct Shadow {
     pub enabled: bool,
     pub strength: f32,
-    /// Edge softness, rendered in [`Shadow::MIN_SOFTNESS`]..=1. Legacy zero values are clamped.
+    /// Edge softness, rendered in [`Shadow::MIN_SOFTNESS`]..=1.
     /// Raster uses a map filter; RT samples a finite light.
     #[serde(default = "default_shadow_softness")]
     pub softness: f32,
@@ -219,6 +222,34 @@ impl Background {
     }
 }
 
+/// Camera-relative key and fill lights.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Lighting {
+    /// Horizontal and vertical offsets of the key on the plane z = 1.
+    pub key_x: f32,
+    pub key_y: f32,
+    pub intensity: f32,
+    pub fill: f32,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self { key_x: 0.62, key_y: 0.82, intensity: 1.0, fill: 0.24 }
+    }
+}
+
+impl Lighting {
+    pub(crate) fn key_axis(self) -> Vec3 {
+        Vec3::new(self.key_x, self.key_y, 1.0).normalize()
+    }
+
+    /// Broad opposing light, shared with the shader's fill_axis.
+    pub(crate) fn fill_axis() -> Vec3 {
+        Vec3::new(-0.65, -0.40, 0.26).normalize()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Camera {
     /// Point the camera looks at (pannable).
@@ -232,13 +263,13 @@ pub struct Camera {
     pub fov_y: f32,
     pub projection: Projection,
     pub depth_cue: DepthCue,
-    /// Screen-space ambient occlusion. `#[serde(default)]` so sessions written
-    /// before this field existed still load.
-    #[serde(default)]
+    /// Ambient occlusion for shaded surfaces.
     pub ao: Ao,
     /// Real-time cast shadows (shadow mapping).
     #[serde(default)]
     pub shadow: Shadow,
+    #[serde(default)]
+    pub lighting: Lighting,
     /// Viewport background (solid color or gradient).
     #[serde(default)]
     pub background: Background,
@@ -247,12 +278,8 @@ pub struct Camera {
     /// `#[serde(default)]` so older sessions still load.
     #[serde(default = "default_fill")]
     pub fill: f32,
-    /// Global-illumination **strength** for ray tracing (tier 2), 0..1. **0 = off** (tier-1
-    /// direct shading); >0 path-traces and scales the indirect/sky-ambient contribution, so
-    /// the slider dials GI from a subtle fill up to full. Off by default (GI is the heaviest
-    /// trace). Applies to both the R-key still and "Save image". `de_gi` also accepts an old
-    /// boolean value (true → full) so pre-slider sessions still load.
-    #[serde(default, deserialize_with = "de_gi")]
+    /// Fraction of indirect light estimated by tracing diffuse rays, in [0, 1].
+    #[serde(default)]
     pub gi: f32,
     /// Whether the VMD-style orientation-axes gizmo is shown, and which viewport corner it
     /// is anchored to.
@@ -297,21 +324,6 @@ pub enum Corner {
     BottomRight,
 }
 
-/// Deserialize `gi` as a float, but tolerate the legacy boolean form (true → 1.0, false → 0.0)
-/// so sessions saved before GI became a strength slider still load.
-fn de_gi<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
-    #[derive(serde::Deserialize)]
-    #[serde(untagged)]
-    enum GiCompat {
-        Num(f32),
-        Bool(bool),
-    }
-    Ok(match <GiCompat as serde::Deserialize>::deserialize(d)? {
-        GiCompat::Num(n) => n.clamp(0.0, 1.0),
-        GiCompat::Bool(b) => f32::from(b),
-    })
-}
-
 fn default_fill() -> f32 {
     0.9
 }
@@ -349,6 +361,7 @@ impl Camera {
             depth_cue: DepthCue::default(),
             ao: Ao::default(),
             shadow: Shadow::default(),
+            lighting: Lighting::default(),
             background: Background::default(),
             fill,
             gi: 0.0,
@@ -468,11 +481,12 @@ impl Camera {
         [near, far, strength, mode]
     }
 
-    /// SSAO parameters for the renderer: `[radius, bias, strength, enabled]`
-    /// (radius/bias in nm/eye-space; `enabled == 0` skips the AO pass).
+    /// Both renderers use [radius (nm), bias (nm), ambient weight, diffuse weight].
+    /// The ray tracer also uses the bias to offset secondary rays when AO is off.
     pub fn ao_uniform(&self) -> [f32; 4] {
-        let enabled = if self.ao.enabled { 1.0 } else { 0.0 };
-        [self.ao.radius.max(1e-3), 0.015, self.ao.strength, enabled]
+        let strength = if self.ao.enabled { self.ao.strength.clamp(0.0, Ao::MAX_STRENGTH) } else { 0.0 };
+        let diffuse = (strength - 1.0).max(0.0) / (Ao::MAX_STRENGTH - 1.0);
+        [self.ao.radius.max(1e-3), 0.015, strength.min(1.0), diffuse]
     }
 
     /// Shadow parameters for the renderer: `[strength, bias, enabled, softness]`
@@ -490,11 +504,12 @@ impl Camera {
     /// doesn't change perceptibly, so more samples just burn time/iterations. Used for both the
     /// R-key still and the "Save image" render.
     pub fn rt_sample_target(&self) -> u32 {
-        if self.gi > 0.0 {
+        let ao_active = self.ao_uniform()[2] > 0.0;
+        if self.gi > 0.001 {
             48
-        } else if self.ao.enabled && self.shadow.enabled {
+        } else if ao_active && self.shadow.enabled {
             64
-        } else if self.ao.enabled || self.shadow.enabled {
+        } else if ao_active || self.shadow.enabled {
             32
         } else {
             12
@@ -705,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_zero_shadow_softness_uses_filtered_minimum() {
+    fn shadow_softness_is_clamped_to_the_filter_range() {
         let mut cam = Camera::frame_bbox(Vec3::splat(-1.0), Vec3::splat(1.0), 0.9);
         cam.shadow = serde_json::from_str(
             r#"{"enabled":true,"strength":0.6,"softness":0.0}"#,

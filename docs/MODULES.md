@@ -38,7 +38,8 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   - `app/settings_dialog.rs` — the unified settings window (shared view controls, compact viewer popup, live apply, opening snapshot for Revert, explicit Save, axes widget).
   - `app/meshes.rs` — molecule-owned PLY import/export, mesh rows, style/material/size/smoothing controls, and browser file transfers.
   - `app/pickers.rs` — style/color/material pickers + their icon/preview painters.
-  - `app/widgets.rs` — shared egui helpers (`tab_bar`, `slider_with_edit`, `picker_button`, …).
+  - `app/widgets.rs` contains shared egui controls. Its `slider` module provides
+    `ValueSlider` and `SliderRows` for aligned, editable numeric controls.
   - `app/overlay.rs` — viewport overlays (pick/residue info, modifier hint, axes gizmo, glow ring).
   - `app/build.rs` — the per-frame `rebuild_dirty` (evaluate selections → build + upload each dirty
     rep's geometry) + free-fn geometry builders (`build_glow`/`build_hover_detail`/`build_pick`/…) +
@@ -418,7 +419,7 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   button → `draw_settings_dialog`; `apply_settings`); the **app-global** knobs (theme, SSAA, shadow
   map) apply live. All sections edit the running session immediately; representation,
   playback, picking, and bond-detection changes also update loaded objects. A shared
-  Default / Revert / Save footer loads factory settings, restores the opening snapshot,
+  Default / Revert / Save footer resets the active tab, restores the opening snapshot,
   or explicitly persists all settings for new sessions. The full editor is a movable
   `egui::Window`; the viewer opens only its shared View page in a compact anchored popup.
   Live application is separate from disk writes. View-style capture excludes camera pose.

@@ -1,5 +1,5 @@
 //! Representation label editor and viewport overlay.
-use super::widgets::{color_dropdown, spin_value};
+use super::widgets::{color_dropdown, dropdown_height, spin_value};
 use super::*;
 use crate::labels::{Label, LabelPosition, selection_center};
 use crate::scene::RepId;
@@ -118,7 +118,7 @@ fn automatic(label: Option<&Label>) -> bool {
 }
 
 fn label_fields(ui: &mut egui::Ui, label: &mut Label, palette: &[[u8; 4]]) {
-    egui::Grid::new("label_fields").show(ui, |ui| {
+    egui::Grid::new("label_fields").min_row_height(dropdown_height(ui)).show(ui, |ui| {
         ui.label("Text");
         ui.horizontal_top(|ui| {
             let field = ui.vertical(|ui| label_text_edit(ui, &mut label.text)).inner.inner;
@@ -330,7 +330,7 @@ mod tests {
             let mut text = text.to_owned();
             let _ = ctx.run_ui(Default::default(), |ui| {
                 egui::Window::new("Label").auto_sized().show(ui.ctx(), |ui| {
-                    egui::Grid::new("label_fields").show(ui, |ui| {
+                    egui::Grid::new("label_fields").min_row_height(dropdown_height(ui)).show(ui, |ui| {
                         ui.label("Text");
                         let area = ui.vertical(|ui| label_text_edit(ui, &mut text));
                         size = (area.response.rect.height(), area.inner.content_size.y);

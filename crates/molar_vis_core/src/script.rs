@@ -233,6 +233,7 @@ mod tests {
         );
         assert_eq!(scene.molecules[0].reps.len(), 2);
         assert_eq!(scene.molecules[0].reps[1].kind, crate::geometry::RepKind::Cartoon);
+        assert_eq!(scene.molecules[0].reps[1].color, crate::color::ColorMethod::SecStruct);
 
         // Bad value / index → clean Err, not a panic.
         assert!(apply_scene_command(

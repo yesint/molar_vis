@@ -75,9 +75,7 @@ fn fs_ink(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let center = sample_mask(p);
     let style = stroke(p, center.x);
     if (style != 0u) { return ink(style); }
-    // With glow disabled there are only reflected contributions in the mask.
-    if (center.y == 0u) { discard; }
-    return vec4<f32>(unpack4x8unorm(center.y).rgb, 0.0);
+    discard;
 }
 
 // A separable Gaussian spreads the light from visible glowing surfaces. RGB stores
@@ -134,9 +132,8 @@ fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let extent = textureDimensions(blur_input) * (2u * settings.y);
     let glow = textureSampleLevel(blur_input, linear_sampler, pos.xy / vec2<f32>(extent), 0.0);
     let stored = unpack4x8unorm(center.y);
-    let reflected = select(vec3<f32>(0.0), stored.rgb, stored.a == 0.0);
     let core = 8.0 * stored.a;
-    if (glow.a + core < 0.001) { return vec4<f32>(reflected, 0.0); }
+    if (glow.a + core < 0.001) { discard; }
     let tint = (glow.rgb + stored.rgb * core) / (glow.a + core);
     let hue = tint / max(0.25, max(tint.r, max(tint.g, tint.b)));
     let hot = mix(hue, vec3<f32>(1.0), 0.40 * (1.0 - exp(-core)));
@@ -146,6 +143,6 @@ fn fs_light(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // adds the halo without dimming a bright surface or its reflected light.
     // Empty pixels in a transparent export need coverage for the halo.
     let coverage = select(opacity, halo, settings.z != 0u && center.x == 0u);
-    let rgb = reflected + hot * opacity + hue * halo * (1.0 - opacity);
+    let rgb = hot * opacity + hue * halo * (1.0 - opacity);
     return vec4<f32>(rgb, coverage);
 }

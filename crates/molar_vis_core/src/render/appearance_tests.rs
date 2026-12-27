@@ -117,10 +117,9 @@ fn audit_effect_endpoints() {
         mol.reps = vec![rep];
         for projection in [Projection::Orthographic, Projection::Perspective] {
             camera.projection = projection;
-            // Enabled global AO at zero must suppress intrinsic AO; disabled AO
-            // must still allow the Molecular Nodes material's intrinsic effect.
+            // Compare zero strength with disabling AO at a nonzero strength.
             for (case, (ao_enabled, ao, shadow, gi)) in [
-                (true,0.0,0.0,0.0), (false,0.0,0.0,0.0), (true,0.6,0.0,0.0),
+                (true,0.0,0.0,0.0), (false,0.6,0.0,0.0), (true,0.6,0.0,0.0),
                 (true,0.0,0.7,0.0), (true,0.6,0.7,1.0), (true,0.6,0.7,0.5),
                 (true,0.00001,0.00001,0.99999),
             ].into_iter().enumerate() {
@@ -138,6 +137,7 @@ fn audit_effect_endpoints() {
                 let cap = renderer.capture_begin_raytrace(&rs,192,144,&camera,8).unwrap();
                 rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 cap.read().save(dir.join(format!("trace-{label}.png"))).unwrap();
+                if std::env::var_os("MOLAR_VIS_CAPTURE_ONLY").is_some() { continue; }
                 if material != Material::Opaque || projection != Projection::Orthographic { continue; }
                 for trace in [false,true] {
                     let mut samples = Vec::new();
@@ -181,7 +181,7 @@ fn zero_strength_raster_shader_paired_benchmark() {
     camera.shadow.strength = 0.7; camera.shadow.softness = 0.7;
     let mut scene = Scene::default(); scene.add(raw,&crate::settings::RepDefaults::default());
     populate_rep(&renderer,&rs,&mut scene,crate::geometry::RepKind::Surface,crate::material::Material::Opaque);
-    let current = renderer.ssao_pipeline.as_ref().unwrap().clone();
+    let current = renderer.lighting_pipeline.as_ref().unwrap().clone();
     let source = lit_shader_source(include_str!("shaders/ssao.wgsl"));
     let guard = "u.shadow_params.z < 0.5 || u.shadow_params.x == 0.0";
     assert_eq!(source.matches(guard).count(),1);
@@ -196,7 +196,7 @@ fn zero_strength_raster_shader_paired_benchmark() {
             camera.orientation = glam::Quat::from_rotation_y(iteration as f32 * 0.003);
             let mut elapsed = [0.0;2];
             for mode in if iteration%2 == 0 { [0,1] } else { [1,0] } {
-                renderer.ssao_pipeline = Some(pipelines[mode].clone());
+                renderer.lighting_pipeline = Some(pipelines[mode].clone());
                 renderer.shadow_key = None;
                 let start = std::time::Instant::now();
                 renderer.render_scene(&rs,[640,480],camera.view(),camera.proj(4.0/3.0),
@@ -208,7 +208,7 @@ fn zero_strength_raster_shader_paired_benchmark() {
             if iteration>=5 { paired.push(100.0*(elapsed[1]/elapsed[0]-1.0)); }
         }
         let images = pipelines.each_ref().map(|pipeline| {
-            renderer.ssao_pipeline = Some(pipeline.clone());
+            renderer.lighting_pipeline = Some(pipeline.clone());
             let cap = renderer.capture_begin(&rs,192,144,camera.view(),camera.proj(4.0/3.0),
                 &camera,&scene);
             rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap(); cap.read()
@@ -239,7 +239,7 @@ fn transparency_targets_allocate_on_demand() {
         renderer.targets = Targets::new_with_oit(&rs.device,renderer.color_format,&renderer.oit_bgl,size,full);
         renderer.ssao_bind_group = make_ssao_bind_group(&rs.device,&renderer.ssao_bgl,
             &renderer.targets.depth_view,&renderer.targets.normal_view,&renderer.ssao_buf,
-            &renderer.shadow_depth_view,&renderer.shadow_sampler);
+            &renderer.shadow_depth_view,&renderer.shadow_sampler,&renderer.sources);
     };
     let mut retained = None;
     for (case,(material,visible,size,effects)) in [
@@ -331,7 +331,7 @@ fn normal_targets_allocate_on_demand() {
         renderer.targets = Targets::new_with_optional_targets(&rs.device,renderer.color_format,&renderer.oit_bgl,size,false,full);
         renderer.ssao_bind_group = make_ssao_bind_group(&rs.device,&renderer.ssao_bgl,
             &renderer.targets.depth_view,&renderer.targets.normal_view,&renderer.ssao_buf,
-            &renderer.shadow_depth_view,&renderer.shadow_sampler);
+            &renderer.shadow_depth_view,&renderer.shadow_sampler,&renderer.sources);
     };
     for ssaa in [1,2] {
         for renderer in &mut renderers { renderer.ssaa=ssaa; install(renderer,[1,1],false); }
@@ -341,11 +341,12 @@ fn normal_targets_allocate_on_demand() {
             (Material::Opaque,true,0.6,[160,120],true),
             (Material::Opaque,false,0.0,[160,120],true),
             (Material::MolecularNodes,true,0.0,[192,144],false),
-            (Material::MolecularNodes,false,0.0,[192,144],true),
+            (Material::MolecularNodes,false,0.6,[192,144],false),
+            (Material::MolecularNodes,true,0.6,[192,144],true),
             (Material::Opaque,false,0.0,[160,120],false),
         ].into_iter().enumerate() {
             populate_rep(&renderers[1],&rs,&mut scene,RepKind::Surface,material);
-            camera.ao.enabled=enabled; camera.ao.strength=strength;
+            camera.ao.enabled = enabled; camera.ao.strength=strength;
             let full_size=size.map(|n| n*ssaa);
             if renderers[0].targets.size!=full_size {install(&mut renderers[0],full_size,true);}
             let mut pictures=Vec::new();
@@ -362,7 +363,7 @@ fn normal_targets_allocate_on_demand() {
             if case==2 {assert_eq!(retained.as_ref().unwrap(),&renderer.targets.normal_view);}
             let live=renderer.targets.normal_view.clone();
             // A temporary capture may need normals even while the live view does not.
-            let mut capture_camera=camera; capture_camera.ao.enabled=true;capture_camera.ao.strength=0.6;
+            let mut capture_camera=camera; capture_camera.ao.enabled = true;capture_camera.ao.strength=0.6;
             let mut captures=Vec::new();
             for renderer in &mut renderers {
                 let cap=renderer.capture_begin(&rs,192,144,capture_camera.view(),capture_camera.proj(4.0/3.0),
@@ -389,7 +390,7 @@ fn normal_targets_allocate_on_demand() {
     for size in [[640,480],[1920,1080]] {
         let aspect=size[0] as f32/size[1] as f32;
         for (effects,resize,first_use) in [(false,true,false),(false,false,false),(true,true,false),(true,false,true)] {
-            camera.ao.enabled=effects;camera.ao.strength=0.6;
+            camera.ao.enabled = effects;camera.ao.strength=0.6;
             let mut times=[Vec::new(),Vec::new()]; let mut paired=Vec::new();
             for iteration in 0..36 {
                 let mut elapsed=[0.0;2];
@@ -455,7 +456,7 @@ fn unused_normal_attachment_parity_and_performance() {
                 camera.projection = projection;
                 for (case,(enabled,strength,shadow)) in [(false,0.0,false),(true,0.0,false),
                     (true,0.6,false),(false,0.0,true)].into_iter().enumerate() {
-                    camera.ao.enabled=enabled;camera.ao.strength=strength;camera.shadow.enabled=shadow;
+                    camera.ao.enabled = enabled;camera.ao.strength=strength;camera.shadow.enabled=shadow;
                     let before = capture(&mut renderers[0],&scene,&camera);
                     let after = capture(&mut renderers[1],&scene,&camera);
                     assert_eq!(before,after,"{style:?}/{material:?}/{projection:?}/{case}");
@@ -474,7 +475,7 @@ fn unused_normal_attachment_parity_and_performance() {
         populate_rep(&renderers[1],&rs,&mut scene,style,Material::Opaque);
         camera.projection=Projection::Orthographic;
         for effects in [false,true] {
-            camera.ao.enabled=effects;camera.ao.strength=0.6;camera.shadow.enabled=effects;
+            camera.ao.enabled = effects;camera.ao.strength=0.6;camera.shadow.enabled=effects;
             let mut times=[Vec::new(),Vec::new()];
             let mut paired=Vec::new();
             for iteration in 0..36 {
@@ -566,22 +567,22 @@ fn trace_effects_keep_world_units_and_the_raster_light_frame() {
     for radius in [0.1, 5.0, 50.0] {
         let mut camera = Camera::frame_bbox(Vec3::splat(-radius), Vec3::splat(radius), 0.8);
         camera.orientation = glam::Quat::from_rotation_y(0.7);
-        let u = SceneRenderer::rt_uniform(&camera, 320, 240, 64, 0, 0.0, 2048);
+        let u = SceneRenderer::rt_uniform(&camera, 320, 240, 64, 0);
         assert_eq!(
             u.ao,
             camera.ao_uniform(),
             "AO must not change with scene size"
         );
-        let shadow_matrix = Mat4::from_cols_array_2d(&u.shadow_matrix);
         let direction = Vec3::from_slice(&u.light_dir[..3]);
         assert!((direction.length() - 1.0).abs() < 1e-6);
         assert_eq!(
             u.shadow[1], 0.0002,
             "ray bias must not grow with scene size"
         );
-        let step = shadow_matrix.transform_vector3(Vec3::from_slice(&u.shadow_u[..3]));
-        assert!((step.x - 2.0 / 2048.0).abs() < 1e-6);
-        assert!(step.y.abs() < 1e-6 && step.z.abs() < 1e-6);
+        let x = Vec3::from_slice(&u.shadow_u[..3]);
+        let y = Vec3::from_slice(&u.shadow_v[..3]);
+        assert!((x.length() - 1.0).abs() < 1e-6 && (y.length() - 1.0).abs() < 1e-6);
+        assert!(x.cross(y).abs_diff_eq(direction, 1e-6));
     }
 }
 
@@ -1150,11 +1151,11 @@ fn traced_shadows_keep_lit_surfaces_clean_and_soften_the_terminator() {
     camera.shadow.enabled = true;
     camera.shadow.strength = 1.0;
     camera.shadow.softness = 0.0;
-    let (legacy_raster, hard) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
+    let (zero_raster, hard) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     camera.shadow.softness = crate::camera::Shadow::MIN_SOFTNESS;
     let (minimum_raster, minimum_trace) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
-    assert_eq!(legacy_raster, minimum_raster, "legacy zero must use the raster minimum");
-    assert_eq!(hard, minimum_trace, "legacy zero must use the RT minimum");
+    assert_eq!(zero_raster, minimum_raster, "zero softness must use the raster minimum");
+    assert_eq!(hard, minimum_trace, "zero softness must use the RT minimum");
     // Central, light-facing sphere surface must not acquire shadow acne.
     for y in 105..125 {
         for x in 150..170 {
@@ -1330,7 +1331,7 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
     let light = camera
         .view()
         .inverse()
-        .transform_vector3(SHADOW_LIGHT_DIR_VIEW)
+        .transform_vector3(LightingFrame::new(camera.lighting, false).axis())
         .normalize();
     let mut checked = 0;
     for y in (40..200).step_by(3) {
@@ -1373,7 +1374,7 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
                 .normalize();
             }
             let facing = normal.dot(light);
-            // Exclude silhouettes and the finite-light penumbra: even legacy zero
+            // Exclude silhouettes and the finite-light penumbra: even zero softness
             // softness now uses the minimum filtered light (angular radius 0.45*s).
             if nearest.is_finite()
                 && normal.dot(-direction) > 0.4
@@ -1892,7 +1893,8 @@ fn depth_only_shadows_match_opaque_pipeline_depth() {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            renderer.draw_shadow_casters(&mut pass, scene, 0);
+            let images: Vec<_> = scene.molecules.iter().map(|m| vec![vec![0]; m.reps.len()]).collect();
+            renderer.draw_shadow_casters(&mut pass, scene, 0, &images);
         }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -2074,7 +2076,7 @@ fn precomputed_effect_kernel_matches_original_images() {
         let mut settings = crate::settings::RenderingSettings::default();
         settings.ssaa = ssaa;
         let mut renderer = SceneRenderer::new(&rs, &settings);
-        let fixed = renderer.ssao_pipeline.as_ref().unwrap().clone();
+        let fixed = renderer.lighting_pipeline.as_ref().unwrap().clone();
         let reference = ssao::build_pipeline_with_source(&rs.device, renderer.color_format, &renderer.ssao_bgl, &original);
         for style in [RepKind::Vdw, RepKind::Cartoon, RepKind::Surface] {
             populate_rep(&renderer, &rs, &mut scene, style, Material::Opaque);
@@ -2090,9 +2092,9 @@ fn precomputed_effect_kernel_matches_original_images() {
                         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                         cap.read()
                     };
-                    renderer.ssao_pipeline = Some(reference.clone());
+                    renderer.lighting_pipeline = Some(reference.clone());
                     let expected = capture(&mut renderer);
-                    renderer.ssao_pipeline = Some(fixed.clone());
+                    renderer.lighting_pipeline = Some(fixed.clone());
                     let actual = capture(&mut renderer);
                     let mut total = 0u64;
                     let mut differing_pixels = 0usize;
@@ -2168,8 +2170,15 @@ fn shadow_maps_reuse_only_matching_casters_and_light_inputs() {
         rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         cap.read()
     };
+    assert_eq!(renderer._shadow_depth_tex.width(), 1);
     let first = capture(&mut renderer, &scene, &camera);
+    assert_eq!(renderer._shadow_depth_tex.width(), renderer.shadow_res);
     assert_eq!(renderer.shadow_draw_count, 1);
+    let mut changed_light = camera;
+    changed_light.lighting.fill = 0.8;
+    changed_light.depth_cue.enabled = !camera.depth_cue.enabled;
+    assert_ne!(first, capture(&mut renderer, &scene, &changed_light));
+    assert_eq!(renderer.shadow_draw_count, 1, "fill and fog cannot move a caster");
     assert_eq!(first, capture(&mut renderer, &scene, &camera));
     assert_eq!(renderer.shadow_draw_count, 1);
     renderer.shadow_key = None;
@@ -3242,7 +3251,7 @@ fn silhouette_is_outside_the_visible_representation() {
         let mut render = |width| {
             let rep = &mut scene.molecules[0].reps[0];
             let mut opts = rep.material.options();
-            opts.silhouette = crate::material::Silhouette { width, color: [0; 3] };
+            opts.silhouette = crate::material::Silhouette { custom_color: true, width, color: [0; 3] };
             rep.material = rep.material.with_options(opts);
             let (w, h) = (144, 120);
             let cap = renderer.capture_begin(&rs, w, h, camera.view(), camera.proj(w as f32 / h as f32), &camera, &scene);
@@ -3296,7 +3305,7 @@ fn silhouette_separates_visible_representations() {
         scene.molecules[0].visible = back;
         let rep = &mut scene.molecules[1].reps[0];
         let mut opts = rep.material.options();
-        opts.silhouette = crate::material::Silhouette { width: if outline { 3 } else { 0 }, color: [0, 255, 0] };
+        opts.silhouette = crate::material::Silhouette { custom_color: true, width: if outline { 3 } else { 0 }, color: [0, 255, 0] };
         rep.material = rep.material.with_options(opts);
         let raster = renderer.capture_begin(&rs, 128, 128, camera.view(), camera.proj(1.0), &camera, &scene);
         renderer.prepare_raytrace(&rs, &scene, &camera, [128, 128], true);
@@ -3355,6 +3364,7 @@ fn emission_adds_visible_glow_and_indirect_light() {
         scene.molecules[2].visible = covered;
         let mut opts = Material::Glossy.options();
         opts.light.emission_color = [255, 0, 0];
+        opts.light.glow_color = [255, 0, 0];
         opts.light.glow = glow;
         opts.light.emission = emission;
         scene.molecules[1].reps[0].material = Material::Glossy.with_options(opts);
@@ -3498,7 +3508,11 @@ fn emission_lights_cartoon_beyond_the_halo() {
     scene.add(raw, &crate::settings::RepDefaults::default());
     populate_rep(&renderer, &rs, &mut scene, RepKind::Cartoon, Material::Opaque);
     let mut source = Representation::new(RepKind::BallAndStick);
-    let sel = scene.select(0, "resid 117 122 126 130 135 162 180 189").unwrap();
+    source.sel_text = "resid 117 122 126 130 135 162 180 189".into();
+    let sel = scene.select(0, &source.sel_text).unwrap();
+    scene.molecules[0].source = crate::scene::MoleculeSource::File(
+        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/2lao.pdb"))
+            .canonicalize().unwrap());
     let mol = &mut scene.molecules[0];
     let bound = mol.data.bind_with_state(&sel, mol.render_state());
     let geom = geometry::build(&bound, mol.n_atoms, &mol.bonds, &source.params, source.color_spec(),
@@ -3515,12 +3529,14 @@ fn emission_lights_cartoon_beyond_the_halo() {
     camera.background.kind = BgKind::Transparent;
     camera.distance *= 0.35;
     camera.background.color = [0.0, 0.0, 0.0, 1.0];
-    let mut render = |cartoon, glow, emission, tint: Option<[u8; 3]>, name| {
+    let mut render = |cartoon, glow, emission, glow_tint: Option<[u8; 3]>, tint: Option<[u8; 3]>, name| {
         camera.background.kind = if cartoon { BgKind::Solid } else { BgKind::Transparent };
         scene.molecules[0].reps[0].visible = cartoon;
         let mut opts = Material::Opaque.options();
-        opts.light.custom_color = tint.is_some();
+        opts.light.custom_emission_color = tint.is_some();
+        opts.light.custom_glow_color = glow_tint.is_some();
         if let Some(rgb) = tint { opts.light.emission_color = rgb; }
+        if let Some(rgb) = glow_tint { opts.light.glow_color = rgb; }
         opts.light.glow = if glow { 2.0 } else { 0.0 };
         opts.light.emission = if emission { 2.0 } else { 0.0 };
         scene.molecules[0].reps[1].material = Material::Opaque.with_options(opts);
@@ -3530,22 +3546,36 @@ fn emission_lights_cartoon_beyond_the_halo() {
         if let Ok(dir) = std::env::var("MOLAR_VIS_AUDIT_OUTPUT") {
             std::fs::create_dir_all(&dir).unwrap();
             image.save(format!("{dir}/{name}.png")).unwrap();
+            if name == "ribbon-on" {
+                use crate::session::{Session, ViewState};
+                let mut review = camera;
+                review.shadow.enabled = true;
+                review.shadow.strength = 0.65;
+                review.ao.enabled = true;
+                review.ao.strength = 0.7;
+                review.distance *= 1.18;
+                let view = ViewState { camera: Some(review), ..Default::default() };
+                let session = Session::capture(&scene, view);
+                std::fs::write(format!("{dir}/emission.mvs"), session.to_json().unwrap()).unwrap();
+            }
         }
         image
     };
     let tint = Some([255, 44, 12]);
-    let source = render(false, true, false, tint, "emitters");
-    let plain = render(true, false, false, tint, "ribbon-off");
-    let glow = render(true, true, false, tint, "ribbon-glow");
-    let emission = render(true, false, true, tint, "ribbon-emission");
-    let lit = render(true, true, true, tint, "ribbon-on");
-    let element = render(true, true, true, None, "ribbon-element");
+    let source = render(false, true, false, tint, tint, "emitters");
+    let plain = render(true, false, false, tint, tint, "ribbon-off");
+    let glow = render(true, true, false, tint, tint, "ribbon-glow");
+    let emission = render(true, false, true, tint, tint, "ribbon-emission");
+    let lit = render(true, true, true, tint, tint, "ribbon-on");
+    let split = render(true, true, true, Some([25, 82, 255]), tint, "ribbon-split");
+    let element = render(true, true, true, None, None, "ribbon-element");
+    assert_ne!(split, lit, "a blue glow must change the halo");
     assert!(glow != emission);
     for (x, y, pixel) in source.enumerate_pixels() {
         if pixel[3] != 0 { continue; }
         // At the edge of the blur, SSAA can round coverage down to zero
         // while the same contribution rounds a color channel up by one.
-        for (before, after) in [(&plain, &glow), (&emission, &lit)] {
+        for (before, after) in [(&plain, &glow), (&emission, &lit), (&emission, &split)] {
             let p = before.get_pixel(x, y);
             let q = after.get_pixel(x, y);
             assert!((0..3).all(|c| (p[c]..=p[c].saturating_add(1)).contains(&q[c])),
@@ -3558,6 +3588,7 @@ fn emission_lights_cartoon_beyond_the_halo() {
         s[3] == 0 && p[3] == 255 && q[0] > p[0].saturating_add(8) && q[1] < q[0]).count();
     eprintln!("{changed} cartoon pixels lit outside the bloom");
     assert!(changed > 150);
+    if std::env::var_os("MOLAR_VIS_CAPTURE_ONLY").is_some() { return; }
     // Warm each mode independently, as disabling the effects releases the mask.
     for (glow, emission) in [(false, false), (true, false), (false, true), (true, true)] {
         let rep = &mut scene.molecules[0].reps[1];
@@ -3576,3 +3607,5 @@ fn emission_lights_cartoon_beyond_the_halo() {
         eprintln!("Cartoon + ball and stick, glow={glow} emission={emission} median = {:.3} ms", times[times.len()/2]);
     }
 }
+
+mod lighting_audit;

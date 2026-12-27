@@ -8,6 +8,7 @@ struct Camera {
     depth_range: vec4<f32>,
     glow_color: vec4<f32>,
     path_animation: vec4<f32>,
+    lighting: LightingFrame,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 struct VsIn {
@@ -40,14 +41,14 @@ fn color(in: VsOut) -> vec3<f32> {
 }
 struct OpaqueOut {
     @location(0) color: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    @location(1) normal: vec4<u32>,
 };
 @fragment
 fn fs_main(in: VsOut) -> OpaqueOut {
     if dot(in.uv, in.uv) > 1.0 { discard; }
     var out: OpaqueOut;
     out.color = vec4<f32>(color(in), in.color.a);
-    out.normal = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    out.normal = surface_record(vec3<f32>(0.0, 0.0, 1.0), out.color.rgb, 0u, 0.0, 0u);
     return out;
 }
 struct OitOut {

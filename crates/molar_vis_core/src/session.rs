@@ -384,10 +384,12 @@ mod tests {
         for (glow, emission) in [(true, false), (false, true), (true, true), (false, false)] {
             let mut rep = Representation::new(RepKind::BallAndStick);
             let mut opts = Material::Glossy.options();
-            opts.silhouette = Silhouette { width: if glow { 3 } else { 0 }, color: [64, 32, 99] };
+            opts.silhouette = Silhouette { custom_color: true, width: if glow { 3 } else { 0 }, color: [64, 32, 99] };
             opts.light.glow = if glow { 0.65 } else { 0.0 };
             opts.light.emission = if emission { 7.25 } else { 0.0 };
-            opts.light.custom_color = glow != emission;
+            opts.light.custom_glow_color = glow;
+            opts.light.glow_color = [37, 196, 74];
+            opts.light.custom_emission_color = glow != emission;
             opts.light.emission_color = [204, 129, 3];
             rep.material = Material::Glossy.with_options(opts);
             mol.reps.push(rep);

@@ -33,6 +33,7 @@ pub struct CameraUniform {
     pub glow_color: [f32; 4],
     /// Helix phase cos/sin and per-segment rotation cos/sin.
     pub path_animation: [f32; 4],
+    pub(super) lighting: super::LightingFrame,
 }
 
 impl CameraUniform {
@@ -57,6 +58,7 @@ impl CameraUniform {
             depth_range: [depth_range[0], depth_range[1], 0.0, 0.0],
             glow_color,
             path_animation: crate::interactions::glowing_path_animation(0.0),
+            lighting: super::LightingFrame::new(Default::default(), false),
         }
     }
 }

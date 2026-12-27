@@ -445,6 +445,9 @@ pub(super) fn preview_shade(
     exp: f32,
     alpha: f32,
 ) -> egui::Color32 {
+    // The painter uses screen-space normals. The default preview rig, like
+    // the renderer, uses eye space with positive y pointing up.
+    let n = glam::vec3(n.x, -n.y, n.z);
     let col = match p.shading {
         crate::material::Shading::FlatOutline => {
             let width = p.outline_width.max(0.001);
@@ -459,8 +462,11 @@ pub(super) fn preview_shade(
         crate::material::Shading::Classic => {
             let ndl = n.dot(light).max(0.0);
             let ndh = n.dot(half).max(0.0);
-            let diff = p.ambient + p.diffuse * ndl;
-            let spec = p.specular * ndh.powf(exp);
+            let rig = crate::camera::Lighting::default();
+            let fill = n.dot(crate::camera::Lighting::fill_axis()).max(0.0) * rig.fill;
+            let diff = p.ambient + p.diffuse * (ndl * rig.intensity + fill);
+            let t = (ndl / 0.12).clamp(0.0, 1.0);
+            let spec = rig.intensity * p.specular.powi(2) / 0.3 * ndh.powf(exp) * t * t * (3.0 - 2.0 * t);
             let rim = (1.0 - n.z.max(0.0)).powi(2);
             (base * diff + glam::Vec3::splat(spec)) * (1.0 - p.outline * 0.9 * rim)
         }
@@ -618,7 +624,7 @@ pub(super) fn push_preview_bond(
 pub(super) fn paint_material_preview(painter: &egui::Painter, rect: egui::Rect, material: Material) {
     let p = material.params();
     let base = glam::Vec3::new(0.60, 0.62, 0.68);
-    let light = glam::Vec3::new(-0.4, -0.5, 0.78).normalize();
+    let light = crate::camera::Lighting::default().key_axis();
     let half = (light + glam::Vec3::Z).normalize();
     let exp = 2.0 + p.shininess * 128.0;
     let alpha = (p.opacity * 0.85 + 0.15).clamp(0.0, 1.0); // floor so faint mats show
@@ -640,7 +646,7 @@ pub(super) fn paint_material_preview(painter: &egui::Painter, rect: egui::Rect, 
 pub(super) fn paint_material_icon(painter: &egui::Painter, rect: egui::Rect, material: Material) {
     let p = material.params();
     let base = glam::Vec3::new(0.60, 0.62, 0.68);
-    let light = glam::Vec3::new(-0.4, -0.5, 0.78).normalize();
+    let light = crate::camera::Lighting::default().key_axis();
     let half = (light + glam::Vec3::Z).normalize();
     let exp = 2.0 + p.shininess * 128.0;
     let alpha = (p.opacity * 0.85 + 0.15).clamp(0.0, 1.0);

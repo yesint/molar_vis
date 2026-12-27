@@ -1319,9 +1319,27 @@ impl App {
         self.view_dirty = true;
     }
 
-    /// Screen-space ambient occlusion: `strength` darkening, `radius` in nm.
+    /// Set the camera-relative key, fill and indirect fraction for the current view.
+    pub fn set_lighting(&mut self, key_x: f32, key_y: f32, intensity: f32, fill: f32, indirect: f32) {
+        if ![key_x, key_y, intensity, fill, indirect].into_iter().all(f32::is_finite) {
+            return;
+        }
+        self.camera.lighting = crate::camera::Lighting {
+            key_x: key_x.clamp(-2.0, 2.0),
+            key_y: key_y.clamp(-2.0, 2.0),
+            intensity: intensity.clamp(0.0, 2.0),
+            fill: fill.clamp(0.0, 1.0),
+        };
+        self.camera.gi = indirect.clamp(0.0, 1.0);
+        self.view_dirty = true;
+    }
+
+    /// AO strength ranges from 0 to 5. The radius is in nm.
     pub fn set_ambient_occlusion(&mut self, enabled: bool, strength: f32, radius: f32) {
-        self.camera.ao = Ao { enabled, strength, radius };
+        if !strength.is_finite() || !radius.is_finite() {
+            return;
+        }
+        self.camera.ao = Ao { enabled, strength: strength.clamp(0.0, Ao::MAX_STRENGTH), radius };
         self.view_dirty = true;
     }
 
@@ -1330,7 +1348,7 @@ impl App {
         let r = self.scene.molecules.get_mut(mol).and_then(|m| m.reps.get_mut(rep))
             .ok_or_else(|| "representation does not exist".to_string())?;
         let mut options = r.material.options();
-        options.silhouette = crate::material::Silhouette { width: width.min(4), color };
+        options.silhouette = crate::material::Silhouette { custom_color: true, width: width.min(4), color };
         r.material = r.material.with_options(options);
         self.view_dirty = true;
         Ok(())

@@ -2,7 +2,7 @@
 // / PyMOL-`ray` look, over all primitive types: analytic spheres + cylinders (VDW /
 // licorice / ball-and-stick) and triangle meshes (cartoon / surface). A compute pass
 // accumulates `samples` paths per pixel (each: 1 primary + 1 shadow ray + 1 cosine-
-// hemisphere AO ray) into a linear Rgba32Float target; `fs_resolve` tonemaps it into the
+// hemisphere AO ray) into a linear Rgba32Float target; `fs_resolve` writes it to the
 // sRGB scene color target. Layout mirrors `render/raytrace.rs`.
 
 struct Sphere {
@@ -29,15 +29,14 @@ struct RtUniform {
     inv_view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
     proj: mat4x4<f32>,
-    shadow_matrix: mat4x4<f32>,
     shadow_u: vec4<f32>,
     shadow_v: vec4<f32>,
     bg_top: vec4<f32>,
     bg_bottom: vec4<f32>,
-    depth_range: vec4<f32>, // near, far, direct emission fraction, active representation count
+    depth_range: vec4<f32>, // near, far, spare, active representation count
     eye: vec4<f32>,             // xyz eye world, w = perspective flag
     light_dir: vec4<f32>,       // xyz world dir toward the key light (shadow ray)
-    ao: vec4<f32>,              // radius (nm), bias, strength, enabled
+    ao: vec4<f32>,              // radius (nm), bias, ambient AO weight, diffuse AO weight
     shadow: vec4<f32>,          // strength, bias in nm, enabled, softness
     bg: vec4<f32>,              // background (linear); w = GI strength
     cue: vec4<f32>,             // depth cue: near, far (eye-space), strength, mode
@@ -45,6 +44,7 @@ struct RtUniform {
     dims: vec4<u32>,            // width, height, samples-this-step, frame_seed
     accum: vec4<u32>,           // prior_total_samples, reset(0/1), _, _
     path_animation: vec4<f32>,
+    lighting: LightingFrame,
 };
 
 @group(0) @binding(0) var<uniform> U: RtUniform;
@@ -294,11 +294,15 @@ fn aabb_entry(lo: vec3<f32>, hi: vec3<f32>, ro: vec3<f32>, inv: vec3<f32>, tmax:
     return select(T_MAX, enter, enter <= exit);
 }
 
-fn closest_hit(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
-    return closest_hit_filtered(ro, rd, false);
+fn schematic(tagged: u32) -> bool {
+    let typ = tagged >> 30u;
+    let idx = tagged & IDX_MASK;
+    if (typ == 0u) { return spheres[idx].m.w == 1u; }
+    if (typ == 1u) { return (cylinders[idx].m.w & 1u) != 0u; }
+    return is_glowing_path(bitcast<u32>(mesh_verts[triangles[idx].x].n.w));
 }
 
-fn closest_hit_filtered(ro: vec3<f32>, rd: vec3<f32>, opaque_only: bool) -> Hit {
+fn closest_hit_filtered(ro: vec3<f32>, rd: vec3<f32>, opaque_only: bool, bounce: bool) -> Hit {
     var hit: Hit;
     hit.t = T_MAX;
     hit.prim = 0xffffffffu;
@@ -331,6 +335,7 @@ fn closest_hit_filtered(ro: vec3<f32>, rd: vec3<f32>, opaque_only: bool) -> Hit 
         } else {
             for (var k = 0u; k < count; k = k + 1u) {
                 let tagged = prim_indices[link + k];
+                if (bounce && schematic(tagged)) { continue; }
                 let typ = tagged >> 30u;
                 let idx = tagged & IDX_MASK;
                 if (typ == 0u) {
@@ -377,7 +382,7 @@ fn any_hit(ro: vec3<f32>, rd: vec3<f32>, tmax: f32, skip_surface_exits: bool, sk
                 // Secondary mesh rays start numerically on their source triangle.
                 // Exclude that exact primitive instead of relying on a world-space
                 // epsilon whose rounding differs between GPU vendors.
-                if (tagged == skip_prim) { continue; }
+                if (tagged == skip_prim || schematic(tagged)) { continue; }
                 let typ = tagged >> 30u;
                 let idx = tagged & IDX_MASK;
                 var t = -1.0;
@@ -450,10 +455,6 @@ fn fog_coverage(s: Surf, axis: vec3<f32>) -> f32 {
     return depth_cue_alpha(dot(s.p - U.eye.xyz, axis), U.cue, U.fog_color);
 }
 
-// Uniform sky-dome radiance gathered by GI bounce rays that escape the scene (the ambient/
-// indirect fill). Decoupled from the visible background (`U.bg`) so a dark backdrop still
-// lights the molecule; cavities self-shadow because their bounces hit geometry instead.
-const GI_SKY: vec3<f32> = vec3<f32>(0.38, 0.38, 0.38);
 // Diffuse bounces when GI is on (must match `GI_BOUNCES` in raytrace.rs).
 const GI_BOUNCES: u32 = 3u;
 
@@ -582,13 +583,10 @@ fn effect_sample(index: u32) -> vec2<f32> {
 
 fn shadow_at(s: Surf, light: vec3<f32>, sample: vec2<f32>) -> f32 {
     if (U.shadow.z <= 0.5 || U.shadow.x == 0.0) { return 1.0; }
-    let lc = U.shadow_matrix * vec4<f32>(s.p, 1.0);
-    let ndc = lc.xyz / lc.w;
-    if (any(ndc < vec3<f32>(-1.0, -1.0, 0.0)) || any(ndc > vec3<f32>(1.0))) { return 1.0; }
     let angle = 6.2831853 * sample.x;
     let radius = sqrt(sample.y) * shadow_angular_radius(U.shadow.w);
-    let dir = normalize(light + radius * (cos(angle) * normalize(U.shadow_u.xyz)
-        + sin(angle) * normalize(U.shadow_v.xyz)));
+    let dir = normalize(light + radius * (cos(angle) * U.shadow_u.xyz
+        + sin(angle) * U.shadow_v.xyz));
     // On a closed smooth surface an inward ray is immediately blocked by the
     // surface itself. Decide this before offsetting: a numerical offset can make
     // grazing inward rays miss, producing a bias-dependent, jagged terminator.
@@ -600,16 +598,13 @@ fn shadow_at(s: Surf, light: vec3<f32>, sample: vec2<f32>) -> f32 {
     // hemisphere test above keeps the terminator independent of this clearance.
     let bias = max(U.shadow.y, 2e-6 * max(max(abs(s.p.x), abs(s.p.y)), abs(s.p.z)));
     let ro = s.p + s.nrm * select(bias, max(bias, U.ao.y), s.mesh);
-    let origin_depth = (U.shadow_matrix * vec4<f32>(ro, 1.0)).z;
-    let depth_step = (U.shadow_matrix * vec4<f32>(dir, 0.0)).z;
-    let tmax = max(0.0, -origin_depth / depth_step);
     let skip_prim = select(0xffffffffu, s.prim, s.mesh);
-    if (any_hit(ro, dir, tmax, dot(s.nrm, dir) > 0.0, skip_prim)) { return 1.0 - U.shadow.x; }
+    if (any_hit(ro, dir, T_MAX, dot(s.nrm, dir) > 0.0, skip_prim)) { return 1.0 - U.shadow.x; }
     return 1.0;
 }
 
 fn camera_hit(ro: vec3<f32>, rd: vec3<f32>, opaque_only: bool) -> Hit {
-    var hit = closest_hit_filtered(ro, rd, opaque_only);
+    var hit = closest_hit_filtered(ro, rd, opaque_only, false);
     if (hit.prim != 0xffffffffu) {
         let clip = U.proj * U.view * vec4<f32>(ro + rd * hit.t, 1.0);
         if (clip.z < 0.0 || clip.z > clip.w) { hit.prim = 0xffffffffu; }
@@ -617,14 +612,9 @@ fn camera_hit(ro: vec3<f32>, rd: vec3<f32>, opaque_only: bool) -> Hit {
     return hit;
 }
 
-// True 3D ambient visibility: cosine-weighted rays leave the surface hemisphere
-// and can hit cavities or blockers absent from the camera's depth buffer. Keep
-// the user's radius in nm and strength linear; no scene scaling or contrast boost.
-fn ambient_visibility(s: Surf, sample_index: u32) -> f32 {
-    let local_ao = material_kind(s.mat_raw) == MATERIAL_MOLECULAR_NODES && U.ao.w <= 0.5;
-    if (!local_ao && (U.ao.w <= 0.5 || U.ao.z <= 0.0)) { return 1.0; }
-    let radius = select(U.ao.x, 0.16, local_ao);
-    let strength = select(U.ao.z, 0.35, local_ao);
+// Cosine-weighted rays can hit blockers absent from the camera's depth buffer.
+fn blocked_fraction(s: Surf, sample_index: u32) -> f32 {
+    let radius = U.ao.x;
     let ro = s.ray_p + s.nrm * U.ao.y;
     let skip_prim = select(0xffffffffu, s.prim, s.mesh);
     var occ = 0.0;
@@ -633,97 +623,94 @@ fn ambient_visibility(s: Surf, sample_index: u32) -> f32 {
         let dir = cosine_hemisphere(s.nrm, sample.x, sample.y);
         if (any_hit(ro, dir, radius, true, skip_prim)) { occ = occ + 1.0; }
     }
-    return clamp(1.0 - strength * occ / f32(AO_RAYS), 0.0, 1.0);
+    return occ / f32(AO_RAYS);
 }
 
-// Return unoccluded lighting plus the deferred darkening factor. Fog and color
-// clamping precede AO/shadow multiplication in the live renderer.
-fn shade_tier1(s: Surf, rd: vec3<f32>, persp: bool, light: vec3<f32>, sample_index: u32) -> vec4<f32> {
-    let view_dir = select(-rd, normalize(U.eye.xyz - s.p), persp);
-    let normal_view = normalize((U.view * vec4<f32>(s.nrm, 0.0)).xyz);
-    let dir_view = normalize((U.view * vec4<f32>(view_dir, 0.0)).xyz);
-    var shaded = shade_material(s.base, normal_view, dir_view, s.mat, s.mesh, s.mat_raw);
-    shaded = apply_outline(shaded, s.nrm, view_dir, s.mat_raw);
-    // Raster AO/shadows act on opaque geometry, before transparent compositing.
-    var visibility = 1.0;
-    if (s.opacity >= 0.999 && material_effects(s.mat_raw) > 0.5) {
-        var shadow = 0.0;
-        let count = select(SHADOW_RAYS, 1u, U.shadow.w <= 0.0 || U.shadow.z <= 0.5);
-        for (var i = 0u; i < count; i = i + 1u) {
-            shadow += shadow_at(s, light, effect_sample(sample_index * count + i));
-        }
-        visibility = (shadow / f32(count)) * ambient_visibility(s, sample_index);
+// Local lighting is evaluated before fog and compositing at every hit.
+fn traced_local(s: Surf, seed: ptr<function, u32>) -> vec3<f32> {
+    if (U.lighting.params.w < 0.5 || s.mat.y <= 0.0) { return vec3<f32>(0.0); }
+    let shadows = U.shadow.z > 0.5 && U.shadow.x > 0.0;
+    var u = -1.0;
+    if (shadows) { u = rand(seed); }
+    let field = local_field(s.p, s.nrm, owner_of(s.prim), u);
+    let response = local_response(s.base, s.mat.y, field.total);
+    if (!shadows || field.weight <= 0.0) { return response; }
+    let distance = length(field.delta);
+    let reach = distance - field.radius - 0.002;
+    var visible = 1.0;
+    if (reach > 0.0 && any_hit(s.ray_p + s.nrm * 0.001, field.delta / distance, reach, true, s.prim)) {
+        visible = 0.0;
     }
-    return vec4<f32>(shaded, visibility);
+    // Sample visibility after the nonlinear response, so the estimate stays
+    // unbiased for the sum of all visible, compressed contributions.
+    let estimate = field.selected * (visible * field.sum / field.weight);
+    let ratio = estimate / max(field.total, vec3<f32>(1e-9));
+    return response * mix(vec3<f32>(1.0), ratio, U.shadow.x);
 }
 
-// Tier-2 global illumination: a diffuse path tracer. At each hit: direct key light
-// (soft-shadowed) + a cosine-weighted diffuse bounce that gathers the sky dome on a miss —
-// so cavities self-shadow (true AO) and colour bleeds between surfaces. Russian-roulette
-// terminated. Converges over the same progressive accumulation as tier-1 (just more samples).
-// Returns the FULL GI shading; the caller blends it with tier-1 by the strength slider
-// (`mix(tier1, gi, gi_str)`) so GI ramps in continuously from the tier-1 look (no abrupt
-// model switch at strength → 0).
-fn shade_gi(first: Surf, persp: bool, light: vec3<f32>, max_bounces: u32, seed: ptr<function, u32>) -> vec3<f32> {
+// A first miss returns the primary ambient term. A secondary hit
+// replaces it by diffuse reflection under the same rig.
+fn indirect_light(first: Surf, light: vec3<f32>, seed: ptr<function, u32>) -> vec3<f32> {
+    var s = first;
     var radiance = vec3<f32>(0.0);
     var throughput = vec3<f32>(1.0);
-    var s = first;
-    var bounce = 0u;
-    loop {
-        if (bounce > 0u && U.depth_range.w > 0.0) {
-            let index = owner_of(s.prim);
-            if (index != 0u) {
-                let light_word = owners[index - 1u].w;
-                if (emission_strength(light_word) > 0.0) {
-                    let light_out = emission_tint(s.base, light_word) * emission_strength(light_word);
-                    radiance += throughput * light_out * s.opacity;
-                }
-            }
-        }
-        let ndotl = max(dot(s.nrm, light), 0.0);
-        let shadow_vis = shadow_at(s, light, vec2<f32>(rand(seed), rand(seed)));
-        radiance = radiance + throughput * s.base * (s.mat.y * ndotl * shadow_vis);
-
-        if (bounce >= max_bounces) { break; }
-        if (bounce >= 2u) {
-            let q = clamp(max(throughput.r, max(throughput.g, throughput.b)), 0.05, 1.0);
-            if (rand(seed) > q) { break; }
-            throughput = throughput / q;
-        }
-        // Cosine-weighted diffuse bounce (cos/pdf cancel → multiply by albedo).
-        throughput = throughput * s.base;
+    for (var bounce = 0u; bounce < GI_BOUNCES; bounce++) {
         let ro = s.ray_p + s.nrm * max(U.ao.y, 1e-4);
         let rd = cosine_hemisphere(s.nrm, rand(seed), rand(seed));
-        let hit = closest_hit(ro, rd);
+        let hit = closest_hit_filtered(ro, rd, true, true);
         if (hit.prim == 0xffffffffu) {
-            radiance = radiance + throughput * GI_SKY;
+            radiance += throughput * s.base * s.mat.x;
             break;
         }
-        s = surface_at(hit, ro, rd, persp);
-        bounce = bounce + 1u;
+        throughput *= s.base * s.mat.y;
+        if (all(throughput < vec3<f32>(0.001))) { break; }
+        s = surface_at(hit, ro, rd, false);
+        if (is_glowing_path(s.mat_raw) || material_kind(s.mat_raw) == MATERIAL_FLAT_OUTLINE) { break; }
+        let n = normalize((U.view * vec4<f32>(s.nrm, 0.0)).xyz);
+        var key = max(0.0, dot(n, U.lighting.key.xyz)) * U.lighting.key.w;
+        if (key > 0.0) { key *= shadow_at(s, light, vec2<f32>(rand(seed), rand(seed))); }
+        radiance += throughput * (s.base * s.mat.y * (key + diffuse_fill(n, U.lighting)) + traced_local(s, seed));
     }
     return radiance;
 }
 
-fn shade_surface(s: Surf, rd: vec3<f32>, persp: bool, light: vec3<f32>, axis: vec3<f32>, sample_index: u32, seed: ptr<function, u32>) -> vec3<f32> {
+fn shade_surface(s: Surf, rd: vec3<f32>, light: vec3<f32>, axis: vec3<f32>,
+                 sample_index: u32, seed: ptr<function, u32>) -> vec3<f32> {
     if (is_glowing_path(s.mat_raw)) { return s.base; }
-    let direct = shade_tier1(s, rd, persp, light, sample_index);
-    if (material_kind(s.mat_raw) == MATERIAL_FLAT_OUTLINE) { return direct.xyz; }
-    var tier1 = apply_fog(direct.xyz, s.p, axis);
-    if (s.opacity >= 0.999) {
-        // Opaque color is stored in a normalized target before deferred effects.
-        tier1 = clamp(tier1, vec3<f32>(0.0), vec3<f32>(1.0));
+    let n = normalize((U.view * vec4<f32>(s.nrm, 0.0)).xyz);
+    let v = normalize((U.view * vec4<f32>(-rd, 0.0)).xyz);
+    if (material_kind(s.mat_raw) == MATERIAL_FLAT_OUTLINE) {
+        return apply_outline(s.base, n, v, s.mat_raw);
     }
-    tier1 = tier1 * direct.w;
-    if (U.bg.w > 0.001 && material_effects(s.mat_raw) > 0.5) {
-        let gi = shade_gi(s, persp, light, GI_BOUNCES, seed);
-        return mix(tier1, apply_fog(aces(gi), s.p, axis), U.bg.w);
+    if (schematic(s.prim)) {
+        return apply_fog(s.base, s.p, axis);
     }
-    return tier1;
+    var key_visibility = 1.0;
+    var diffuse_base = s.base;
+    var indirect = s.base * s.mat.x;
+    if (normal_tag(s.mat_raw) > 0.5) {
+        if (s.opacity >= 0.999 && U.shadow.z > 0.5 && U.shadow.x > 0.0 &&
+            U.lighting.key.w > 0.0 && dot(n, U.lighting.key.xyz) > 0.0) {
+            let count = select(SHADOW_RAYS, 1u, U.shadow.w <= 0.0);
+            var total = 0.0;
+            for (var i = 0u; i < count; i++) {
+                total += shadow_at(s, light, effect_sample(sample_index * count + i));
+            }
+            key_visibility = total / f32(count);
+        }
+        if (s.opacity >= 0.999 && U.bg.w < 1.0 && U.ao.z > 0.0) {
+            let ao = contact_visibility(blocked_fraction(s, sample_index), U.ao.zw);
+            indirect *= ao.ambient;
+            diffuse_base *= mix(ao.diffuse, 1.0, U.bg.w);
+        }
+        if (U.bg.w > 0.001) { indirect = mix(indirect, indirect_light(s, light, seed), U.bg.w); }
+    }
+    let lit = rig_shading(diffuse_base, n, v, s.mat_raw, U.lighting, key_visibility, indirect) + traced_local(s, seed);
+    return apply_fog(apply_outline(lit, n, v, s.mat_raw), s.p, axis);
 }
 
 // Each representation occupies contiguous ranges in the primitive arrays.
-// Search by primitive type only for visible masks and secondary emission hits.
+// Look up the owner for a display mask or to exclude self-light.
 @group(0) @binding(10) var<storage, read> owners: array<vec4<u32>>;
 fn owner_of(prim: u32) -> u32 {
     let kind = prim >> 30u;
@@ -760,25 +747,6 @@ fn cs_surface_mask(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let base = vec4<f32>(s.base, s.opacity);
                 let word = owners[owner - 1u].w;
                 mask = surface_mask(owner, clip.z / clip.w, base, word);
-                // GI already collects emitted radiance at secondary hits. Use
-                // the direct estimate only for the remaining share of the image.
-                if (word == 0u && U.depth_range.z > 0.0 && s.mat.y > 0.0) {
-                    var flux = vec3<f32>(0.0);
-                    for (var i = 0u; i < u32(sources.count.x); i++) {
-                        let light = sources.lights[i];
-                        let delta = light.center_radius.xyz - s.p;
-                        let contribution = incident(light, delta, s.nrm);
-                        if (all(contribution < vec3<f32>(0.0005))) { continue; }
-                        let distance = length(delta);
-                        let reach = distance - light.center_radius.w - 0.002;
-                        if (reach > 0.0 && any_hit(s.ray_p + s.nrm * 0.001, delta / distance,
-                            reach, true, s.prim)) { continue; }
-                        flux += contribution;
-                    }
-                    let eye_z = (U.view * vec4<f32>(s.p, 1.0)).z;
-                    let weight = U.depth_range.z * (1.0 - depth_cue_amount(-eye_z, U.cue));
-                    mask.y = reflected(base, s.mat.y, flux, weight);
-                }
             }
         }
     }
@@ -823,7 +791,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         let first_surface = surface_at(first, ro, rd, persp);
         if (first_surface.opacity >= 0.999) {
             let cov = fog_coverage(first_surface, axis);
-            let shaded = shade_surface(first_surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            let shaded = shade_surface(first_surface, rd, light, axis, s + U.dims.w, &seed);
             color = color + vec4<f32>(shaded * cov + backdrop * (1.0 - cov), cov + backdrop_cov * (1.0 - cov));
             continue;
         }
@@ -835,7 +803,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (opaque.prim != 0xffffffffu) {
             let surface = surface_at(opaque, ro, rd, persp);
             let cov = fog_coverage(surface, axis);
-            let shaded = shade_surface(surface, rd, persp, light, axis, s + U.dims.w, &seed);
+            let shaded = shade_surface(surface, rd, light, axis, s + U.dims.w, &seed);
             opaque_color = vec4<f32>(shaded * cov + backdrop * (1.0 - cov), cov + backdrop_cov * (1.0 - cov));
             opaque_distance = opaque.t;
         }
@@ -857,7 +825,7 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
                 // Raster folds the transparent-background fog fade into the layer alpha.
                 let opacity = surface.opacity * fog_coverage(surface, axis);
                 let weight = transparency_weight(-eye_z, opacity, U.depth_range.xy);
-                let shaded = shade_surface(surface, rd, persp, light, axis, s + U.dims.w, &seed);
+                let shaded = shade_surface(surface, rd, light, axis, s + U.dims.w, &seed);
                 accum_color = accum_color + shaded * opacity * weight;
                 accum_weight = accum_weight + opacity * weight;
                 reveal = reveal * (1.0 - opacity);
@@ -881,21 +849,8 @@ fn cs_trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(accum, pix, avg);
 }
 
-// ---- Resolve: fullscreen triangle, tonemap the accumulator into the sRGB target ----
-// `U` (binding 0) is also bound here so the resolve knows whether GI is on (U.bg.w).
+// ---- Resolve: fullscreen triangle, resolve the accumulator into the sRGB target ----
 @group(0) @binding(8) var src: texture_2d<f32>;
-
-// ACES filmic tonemap (Narkowicz fit) — compresses GI's HDR radiance into [0,1] with a
-// filmic shoulder. Only used for the GI path; tier-1 stays a near-identity clamp so it keeps
-// matching the rasterized view.
-fn aces(x: vec3<f32>) -> vec3<f32> {
-    let a = 2.51;
-    let b = 0.03;
-    let c = 2.43;
-    let d = 0.59;
-    let e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
-}
 
 @vertex
 fn vs_resolve(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {

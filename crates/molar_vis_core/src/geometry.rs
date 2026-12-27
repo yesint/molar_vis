@@ -50,6 +50,13 @@ pub enum RepKind {
 }
 
 impl RepKind {
+    pub fn default_color(self) -> ColorMethod {
+        match self {
+            Self::Cartoon => ColorMethod::SecStruct,
+            _ => ColorMethod::Element,
+        }
+    }
+
     pub const ALL: [RepKind; 7] = [
         RepKind::Vdw,
         RepKind::Licorice,

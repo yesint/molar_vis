@@ -13,6 +13,7 @@ struct Camera {
     // glow and the cues egui draws over the scene are one decision. See `theme::glow_color`.
     glow_color: vec4<f32>,
     path_animation: vec4<f32>,
+    lighting: LightingFrame,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -224,7 +225,7 @@ struct FsOut {
 
 struct OpaqueOut {
     @location(0) color: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    @location(1) normal: vec4<u32>,
     @builtin(frag_depth) depth: f32,
 };
 
@@ -242,7 +243,7 @@ struct Hit {
     view_dir: vec3<f32>,
 };
 
-fn compute_hit(in: VsOut) -> Hit {
+fn compute_hit(in: VsOut, shade_hit: bool) -> Hit {
     var ro: vec3<f32>;
     var rd: vec3<f32>;
     if (camera.params.x > 0.5) {
@@ -333,7 +334,10 @@ fn compute_hit(in: VsOut) -> Hit {
 
     // Per-material Blinn-Phong (view dir to eye: origin for perspective, +z ortho).
     let view_dir = select(vec3<f32>(0.0, 0.0, 1.0), normalize(-hit), camera.params.x > 0.5);
-    var lit = shade_material(base_color.rgb, normal, view_dir, unpack_mat(in.mat), false, in.mat);
+    var lit = vec3<f32>(0.0);
+    if (shade_hit) {
+        lit = forward_shading(base_color.rgb, normal, view_dir, in.mat, camera.lighting, hit);
+    }
     lit = apply_outline(lit, normal, view_dir, in.mat);
 
     let unfogged = material_kind(in.mat) == MATERIAL_FLAT_OUTLINE;
@@ -351,7 +355,7 @@ fn glow_alpha(normal: vec3<f32>, view_dir: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_glow(in: VsOut) -> FsOut {
-    let h = compute_hit(in);
+    let h = compute_hit(in, false);
     var out: FsOut;
     out.depth = h.depth;
     out.color = vec4<f32>(camera.glow_color.rgb, glow_alpha(h.normal, h.view_dir));
@@ -360,12 +364,12 @@ fn fs_glow(in: VsOut) -> FsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> OpaqueOut {
-    let hit = compute_hit(in);
+    let hit = compute_hit(in, camera.lighting.params.y < 0.5 || normal_tag(in.mat) < 0.0);
     if (envelope_hidden(hit.position, in.instance, true)) { discard; }
     var out: OpaqueOut;
     out.depth = hit.depth;
     out.color = vec4<f32>(hit.color, hit.alpha);
-    out.normal = vec4<f32>(hit.normal, normal_tag(in.mat));
+    out.normal = surface_record(hit.normal, hit.base.rgb, in.mat, camera.lighting.params.z, 2u);
     return out;
 }
 
@@ -377,7 +381,7 @@ struct OitOut {
 
 @fragment
 fn fs_oit(in: VsOut) -> OitOut {
-    let hit = compute_hit(in);
+    let hit = compute_hit(in, true);
     if (envelope_hidden(hit.position, in.instance, true)) { discard; }
     let a = hit.alpha * select(fog_alpha(hit.eye_z), 1.0, material_kind(in.mat) == MATERIAL_FLAT_OUTLINE);
     let w = oit_weight(hit.eye_z, a);
@@ -392,7 +396,7 @@ fn fs_oit(in: VsOut) -> OitOut {
 // shader compiler; the intersection and analytic depth match the opaque pass.
 @fragment
 fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
-    return compute_hit(in).depth;
+    return compute_hit(in, false).depth;
 }
 
 struct MaskOut {
@@ -402,10 +406,10 @@ struct MaskOut {
 
 @fragment
 fn fs_mask(in: VsOut) -> MaskOut {
-    let hit = compute_hit(in);
+    let hit = compute_hit(in, false);
     if (envelope_hidden(hit.position, in.instance, true)) { discard; }
     let base = hit.base;
     let depth = hit.depth;
     if (base.a <= 0.0) { discard; }
-    return MaskOut(lit_mask(camera.depth_range, depth, base, in.mat, hit.position, hit.normal, camera.cue), depth);
+    return MaskOut(surface_mask(u32(camera.depth_range.z), depth, base, u32(camera.depth_range.w)), depth);
 }

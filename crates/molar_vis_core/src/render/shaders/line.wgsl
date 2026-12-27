@@ -14,6 +14,7 @@ struct Camera {
     // glow and the cues egui draws over the scene are one decision. See `theme::glow_color`.
     glow_color: vec4<f32>,
     path_animation: vec4<f32>,
+    lighting: LightingFrame,
 };
 
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -156,7 +157,7 @@ fn oit_weight(eye_z: f32, a: f32) -> f32 {
 
 struct OpaqueOut {
     @location(0) color: vec4<f32>,
-    @location(1) normal: vec4<f32>,
+    @location(1) normal: vec4<u32>,
     @builtin(frag_depth) depth: f32,
 };
 
@@ -167,7 +168,7 @@ fn fs_main(in: VsOut) -> OpaqueOut {
     let color = line_color(in);
     out.color = vec4<f32>(apply_fog(color.rgb, line_eye_z(in)), color.a);
     out.depth = line_depth(in);
-    out.normal = vec4<f32>(0.0, 0.0, 1.0, 1.0);
+    out.normal = surface_record(vec3<f32>(0.0, 0.0, 1.0), out.color.rgb, 0u, 0.0, 0u);
     return out;
 }
 

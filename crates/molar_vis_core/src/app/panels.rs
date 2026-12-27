@@ -1166,10 +1166,10 @@ mod view_menu_dismiss_tests {
                             });
                             ui.end_row();
                             ui.label("Strength");
-                            ui.add(egui::Slider::new(&mut 0.5f32, 0.0..=1.0));
+                            ui.add(ValueSlider::new(&mut 0.5f32, 0.0..=1.0));
                             ui.end_row();
                             ui.label("Start");
-                            ui.add(egui::Slider::new(&mut 0.3f32, 0.0..=1.0));
+                            ui.add(ValueSlider::new(&mut 0.3f32, 0.0..=1.0));
                             ui.end_row();
                         });
                     });

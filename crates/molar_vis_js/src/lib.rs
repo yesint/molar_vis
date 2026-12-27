@@ -929,7 +929,16 @@ impl Visualizer {
         Ok(())
     }
 
-    /// Screen-space ambient occlusion: `strength` darkening, `radius` in nm.
+    /// Set the main light direction (key_x, key_y, 1) relative to the camera,
+    /// the main and fill intensities and the fraction of indirect light traced.
+    pub fn lighting(&self, key_x: f32, key_y: f32, intensity: f32, fill: f32, indirect: f32) {
+        send(
+            &self.jobs,
+            Box::new(move |app| app.set_lighting(key_x, key_y, intensity, fill, indirect)),
+        );
+    }
+
+    /// AO strength ranges from 0 to 5. The radius is in nm.
     pub fn ambient_occlusion(&self, enabled: bool, strength: f32, radius: f32) {
         send(
             &self.jobs,

@@ -1,6 +1,4 @@
-//! Screen-space ambient occlusion: the GPU uniform + bind-group layout + pipeline
-//! for the fullscreen SSAO pass (see `shaders/ssao.wgsl`). The pass reads the
-//! scene depth and multiply-blends an occlusion factor onto the color target.
+//! Resolve lighting on visible opaque surfaces using depth and surface records.
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -13,9 +11,9 @@ pub struct SsaoUniform {
     /// View space → light clip space (`light_proj · light_view · inv_view`), for
     /// the deferred shadow test.
     pub shadow_matrix: [[f32; 4]; 4],
-    /// `[radius, bias, strength, perspective(1/0)]`.
+    /// `[radius, bias, ambient AO weight, perspective(1/0)]`.
     pub params: [f32; 4],
-    /// `[render_w, render_h, shadow_texel, global_ao_enabled]` (SSAA target size in pixels; the
+    /// `[render_w, render_h, shadow_texel, diffuse AO weight]` (SSAA target size in pixels; the
     /// `1/shadow_res` PCF texel step for the cast-shadow lookup).
     pub misc: [f32; 4],
     /// `[strength, bias, enabled, _]` for the cast-shadow test.
@@ -24,10 +22,12 @@ pub struct SsaoUniform {
     pub cue: [f32; 4],
     /// `[transparent-background fog fade (1/0), _, _, _]`.
     pub fog: [f32; 4],
+    pub lighting: super::LightingFrame,
+    pub fog_color: [f32; 4],
 }
 
 impl SsaoUniform {
-    /// `ao` is `[radius, bias, strength, enabled]`, `shadow` is `[strength, bias,
+    /// `ao` is `[radius, bias, ambient weight, diffuse weight]`, `shadow` is `[strength, bias,
     /// enabled, _]` (enables handled by the caller / shader). `cue` is the depth cue;
     /// `fog_fade` makes the pass fade coverage by it (transparent background).
     #[allow(clippy::too_many_arguments)]
@@ -41,6 +41,8 @@ impl SsaoUniform {
         shadow_texel: f32,
         cue: [f32; 4],
         fog_fade: bool,
+        lighting: super::LightingFrame,
+        fog_color: [f32; 4],
     ) -> Self {
         Self {
             proj: proj.to_cols_array_2d(),
@@ -50,6 +52,8 @@ impl SsaoUniform {
             misc: [render_size[0] as f32, render_size[1] as f32, shadow_texel, ao[3]],
             shadow_params: shadow,
             cue,
+            lighting,
+            fog_color,
             fog: [if fog_fade { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         }
     }
@@ -61,6 +65,7 @@ pub fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("ssao-bgl"),
         entries: &[
+            super::emitters::layout(wgpu::ShaderStages::FRAGMENT),
             wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -102,7 +107,7 @@ pub fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 binding: 4,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    sample_type: wgpu::TextureSampleType::Uint,
                     view_dimension: wgpu::TextureViewDimension::D2,
                     multisampled: false,
                 },
@@ -112,8 +117,7 @@ pub fn bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     })
 }
 
-/// Fullscreen SSAO pipeline: outputs the AO factor with a **multiply** blend
-/// (`result = dst × src`) so it darkens the existing color in crevices.
+/// Resolve opaque shading.
 pub fn build_pipeline(
     device: &wgpu::Device,
     color_format: wgpu::TextureFormat,
@@ -138,20 +142,6 @@ pub(super) fn build_pipeline_with_source(
         bind_group_layouts: &[Some(bgl)],
         immediate_size: 0,
     });
-    let blend = wgpu::BlendState {
-        // rgb = 0·src + dst·src = dst × ao
-        color: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::Src,
-            operation: wgpu::BlendOperation::Add,
-        },
-        // alpha = dst × src.a (src.a = fog fade over a transparent background, else 1)
-        alpha: wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Zero,
-            dst_factor: wgpu::BlendFactor::SrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        },
-    };
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ssao-pipeline"),
         layout: Some(&layout),
@@ -169,7 +159,7 @@ pub(super) fn build_pipeline_with_source(
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format: color_format,
-                blend: Some(blend),
+                blend: None,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: Default::default(),

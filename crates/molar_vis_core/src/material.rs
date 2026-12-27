@@ -88,21 +88,28 @@ pub enum Shading {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Silhouette {
     pub width: u32,
+    pub custom_color: bool,
     pub color: [u8; 3],
 }
 
-/// Zero strength disables the corresponding effect. Both share a saved swatch.
+/// The halo and the light cast on other surfaces have independent colors.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightEffects {
     pub glow: f32,
     pub emission: f32,
-    pub custom_color: bool,
+    pub custom_glow_color: bool,
+    pub glow_color: [u8; 3],
+    pub custom_emission_color: bool,
     pub emission_color: [u8; 3],
 }
 
 impl Default for LightEffects {
     fn default() -> Self {
-        Self { glow: 0.0, emission: 0.0, custom_color: true, emission_color: [255, 150, 30] }
+        Self {
+            glow: 0.0, emission: 0.0,
+            custom_glow_color: true, glow_color: [255, 150, 30],
+            custom_emission_color: true, emission_color: [255, 150, 30],
+        }
     }
 }
 
@@ -175,7 +182,8 @@ impl Material {
 
     pub(crate) fn outline_word(self) -> u32 {
         let Self::Custom { options, .. } = self else { return 0 };
-        let Silhouette { width, color: [r, g, b] } = options.silhouette;
+        let Silhouette { width, custom_color, color } = options.silhouette;
+        let [r, g, b] = if custom_color { color } else { [0; 3] };
         if width > 0 { u32::from_le_bytes([r, g, b, width.min(4) as u8]) } else { 0 }
     }
 
@@ -190,8 +198,8 @@ impl Material {
         let glow = quantize(light.glow);
         let emission = quantize(light.emission);
         if glow == 0 && emission == 0 { return 0; }
-        let tint = if light.custom_color {
-            let [r, g, b] = light.emission_color.map(|c| (c as u32 * 31 + 127) / 255);
+        let tint = if glow > 0 && light.custom_glow_color {
+            let [r, g, b] = light.glow_color.map(|c| (c as u32 * 31 + 127) / 255);
             (1 << 15) | (b << 10) | (g << 5) | r
         } else { 0 };
         (emission << 24) | (glow << 16) | tint
@@ -359,8 +367,9 @@ pub(crate) fn shade_molecular_nodes(base: glam::Vec3, normal: glam::Vec3, view: 
         let spec = d * g * f / (4.0 * nv).max(0.001);
         base * (1.0 - f) * nl + glam::Vec3::splat(spec * params.specular / 0.3)
     };
-    base * params.ambient + light(glam::vec3(-0.45, 0.65, 1.0)) * params.diffuse
-        + light(glam::vec3(0.7, -0.2, 0.9)) * (params.diffuse * (0.28 / 0.62))
+    let rig = crate::camera::Lighting::default();
+    base * params.ambient + params.diffuse * (light(rig.key_axis()) * rig.intensity
+        + light(crate::camera::Lighting::fill_axis()) * rig.fill)
 }
 
 /// CPU counterpart of the fuzzy shading model for small picker icons.
@@ -371,9 +380,10 @@ pub(crate) fn shade_velvet(base: glam::Vec3, normal: glam::Vec3, view: glam::Vec
     let roughness = params.shininess.clamp(0.0, 1.0);
     let rim = (1.0 - nv).powf(3.5 + (1.2 - 3.5) * roughness);
     let light = |direction: glam::Vec3| ((normal.dot(direction.normalize()) + 0.5) / 1.5).clamp(0.0, 1.0);
-    let key = light(glam::vec3(0.3, 0.4, 1.0));
-    let fill = light(glam::vec3(-0.6, 0.2, 0.7));
-    let body = base * (params.ambient + params.diffuse * (0.35 + 0.65 * key + 0.2 * fill));
+    let rig = crate::camera::Lighting::default();
+    let key = light(rig.key_axis()) * rig.intensity;
+    let fill = light(crate::camera::Lighting::fill_axis()) * rig.fill;
+    let body = base * (params.ambient + params.diffuse * (0.35 + 0.65 * key + fill));
     let tint = base.lerp(base.max(glam::Vec3::ZERO).sqrt(), 0.3);
     let soft_edge = tint * (params.ambient + params.diffuse * 0.85);
     let sheen = tint * (0.3 * params.specular * rim * (0.6 + 0.4 * key));
@@ -454,8 +464,9 @@ mod tests {
         let mut options = Material::Glass.options();
         options.light.glow = 1.25;
         options.light.emission = 2.0;
-        options.light.emission_color = [255, 0, 255];
-        options.silhouette = Silhouette { width: 3, color: [12, 72, 254] };
+        options.light.glow_color = [255, 0, 255];
+        options.light.emission_color = [75, 120, 45];
+        options.silhouette = Silhouette { custom_color: true, width: 3, color: [12, 72, 254] };
         let m = Material::Glass.with_options(options);
         assert_eq!(m.light_word(), (40 << 24) | (25 << 16) | (1 << 15) | (31 << 10) | 31);
         for preset in Material::ALL {

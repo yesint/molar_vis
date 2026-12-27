@@ -126,6 +126,7 @@ pub struct ViewDefaults {
     pub depth_cue: DepthCue,
     pub ao: Ao,
     pub shadow: Shadow,
+    pub lighting: crate::camera::Lighting,
     pub background: Background,
     pub gi: f32,
     pub axes_on: bool,
@@ -140,6 +141,7 @@ impl Default for ViewDefaults {
             depth_cue: DepthCue::default(),
             ao: Ao::default(),
             shadow: Shadow::default(),
+            lighting: Default::default(),
             background: Background::default(),
             gi: 0.0,
             axes_on: false,
@@ -153,7 +155,7 @@ impl ViewDefaults {
     pub fn from_camera(cam: &Camera) -> Self {
         Self {
             projection: cam.projection, fill: cam.fill,
-            depth_cue: cam.depth_cue, ao: cam.ao, shadow: cam.shadow,
+            depth_cue: cam.depth_cue, ao: cam.ao, shadow: cam.shadow, lighting: cam.lighting,
             background: cam.background, gi: cam.gi,
             axes_on: cam.axes_on, axes_corner: cam.axes_corner,
         }
@@ -167,6 +169,7 @@ impl ViewDefaults {
         cam.depth_cue = self.depth_cue;
         cam.ao = self.ao;
         cam.shadow = self.shadow;
+        cam.lighting = self.lighting;
         cam.background = self.background;
         cam.fill = self.fill;
         cam.gi = self.gi;
@@ -184,7 +187,8 @@ pub struct RepDefaults {
     #[serde(skip)]
     pub(crate) colors: std::sync::Arc<crate::color::ColorPreferences>,
     pub kind: RepKind,
-    pub color: ColorMethod,
+    /// None follows the style. An explicit choice also allows Element on cartoons.
+    pub color: Option<ColorMethod>,
     pub material: Material,
     pub selection: String,
     /// Default Surface grid-quality level (applied when `kind == Surface`).
@@ -202,7 +206,7 @@ impl Default for RepDefaults {
         Self {
             colors: Default::default(),
             kind: RepKind::Lines,
-            color: ColorMethod::Element,
+            color: None,
             material: Material::Opaque,
             selection: "all".to_string(),
             surface_quality: 2,
@@ -435,7 +439,7 @@ mod tests {
         assert_eq!(s.rendering.camera_transition_ms, 0);
         // Representation defaults
         assert_eq!(s.reps.kind, RepKind::Lines);
-        assert_eq!(s.reps.color, ColorMethod::Element);
+        assert_eq!(s.reps.color, None);
         assert_eq!(s.reps.material, Material::Opaque);
         assert_eq!(s.reps.selection, "all");
         // View defaults
