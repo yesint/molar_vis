@@ -4,11 +4,11 @@
 //! representation, read from each molecule's displayed frame + topology) and this
 //! returns the interaction lines.
 //!
-//! Types detected (PLIP thresholds, `plip/basic/config.py`):
+//! ## Interaction types and default thresholds
 //! - **Hydrogen bonds** — chemically assigned donors/acceptors and Mol* local geometry
 //!   (see `hbond`), using explicit H endpoints when present. The viewer distance and
 //!   D–H···A settings are additional constraints.
-//! - **Hydrophobic** — carbons with only C/H neighbours, `< 4.0 Å`, one per residue pair.
+//! - **Hydrophobic** — carbons with only C/H neighbours, `< 4.5 Å`, one per residue pair.
 //! - **Salt bridges** — opposite-charge group centroids `< 5.5 Å`.
 //! - **π-stacking** — two aromatic ring centroids `< 5.5 Å` with parallel or T-shaped planes.
 //! - **π-cation** — aromatic ring centroid ↔ cationic centroid `< 6.0 Å`.
@@ -217,7 +217,7 @@ fn d_hbond_angle() -> f32 {
     100.0
 }
 fn d_hydrophobic() -> f32 {
-    0.40
+    0.45
 }
 fn d_salt() -> f32 {
     0.55
@@ -789,10 +789,15 @@ mod tests {
     #[test]
     fn hydrophobic_within_and_beyond_and_dedup() {
         let p = InteractionSettings::default().detect();
-        let near = detect(&set(vec![atom([0.0, 0.0, 0.0], 6, 0)]), &set(vec![atom([0.38, 0.0, 0.0], 6, 1)]), &p);
-        assert_eq!(count(&near, InteractionKind::Hydrophobic), 1);
-        let far = detect(&set(vec![atom([0.0, 0.0, 0.0], 6, 0)]), &set(vec![atom([0.45, 0.0, 0.0], 6, 1)]), &p);
-        assert_eq!(count(&far, InteractionKind::Hydrophobic), 0);
+        let contacts = |distance, params: &DetectParams| {
+            let a = set(vec![atom([0.0, 0.0, 0.0], 6, 0)]);
+            let b = set(vec![atom([distance, 0.0, 0.0], 6, 1)]);
+            count(&detect(&a, &b, params), InteractionKind::Hydrophobic)
+        };
+        assert_eq!(contacts(0.449, &p), 1);
+        assert_eq!(contacts(0.45, &p), 0);
+        let custom: InteractionSettings = serde_json::from_str(r#"{"hydrophobic_dist":0.40}"#).unwrap();
+        assert_eq!(contacts(0.449, &custom.detect()), 0);
         // Two carbons of res 0 near two of res 1 → one line per residue pair.
         let a = vec![atom([0.0, 0.0, 0.0], 6, 0), atom([0.05, 0.0, 0.0], 6, 0)];
         let b = vec![atom([0.30, 0.0, 0.0], 6, 1), atom([0.32, 0.0, 0.0], 6, 1)];

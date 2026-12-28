@@ -117,7 +117,7 @@ const HEAVY_ATOMS: &str = "not apolh";
 
 /// Margin (nm) added around a pose when framing it, so the binding site comes with it.
 ///
-/// Sized to the interaction cutoffs (H-bond ~0.35 nm, hydrophobic ~0.4 nm, salt bridge
+/// Sized to the interaction cutoffs (H-bond ~0.35 nm, hydrophobic ~0.45 nm, salt bridge
 /// ~0.55 nm, π-cation ~0.6 nm), so every residue the `Interactions` rep can draw a line to is
 /// on screen.
 const POSE_VIEW_MARGIN: f32 = 0.6;

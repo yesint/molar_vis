@@ -779,7 +779,7 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   over the larger set, query the smaller) — never O(N·M); **group-level** (salt bridge / π-stacking /
   π-cation) is O(n²) over the small ring/charge lists. **H-bond**: N/O/S donor/acceptor; explicit-H →
   D–A `< 4.1 Å` **and** D–H···A `> 100°`, else heavy-atom D–A `≤ 3.5 Å`. **Hydrophobic**: C with only
-  C/H neighbours, `< 4.0 Å`, one per residue pair. **Salt bridge**: opposite-charge centroids `< 5.5 Å`.
+  C/H neighbours, `< 4.5 Å`, one per residue pair. **Salt bridge**: opposite-charge centroids `< 5.5 Å`.
   **π-stacking**: ring centroids `< 5.5 Å`, parallel (within angle tol + offset) or T-shaped.
   **π-cation**: ring centroid ↔ cation `< 6.0 Å`, offset from ring axis bounded. **Halogen**: C–X
   (Cl/Br/I)···(N/O/S) `< 4.0 Å`, C–X···A angle `> 140°`. All thresholds are user-editable via

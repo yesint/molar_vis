@@ -134,18 +134,23 @@ and inspect the result in one Python or Jupyter session.
 
 Load a multi-record SDF file as a molecular group and browse its members using a
 shared set of representations. The docking loader brings a receptor and ligand
-poses into the same scene and sets up an interaction representation. Creating
-interactions also adds receptor pocket lines within 0.6 nm of the ligand, excluding apolar
-hydrogens. The pocket follows the displayed ligand pose. Flexible
-docking results can pair each ligand pose with its corresponding receptor
+poses into the same scene and sets up an interaction representation. The viewer
+draws lines for whole receptor residues that interact with the displayed ligand
+pose and hides their apolar hydrogens. For flexible docking results, the viewer
+can pair each ligand pose with its corresponding receptor
 conformation.
 
 Inspect hydrogen bonds, hydrophobic contacts, salt bridges, π-stacking, π-cation
 contacts and halogen bonds between selected parts of a structure or between
 separate molecules. Contacts appear as colored dashed lines or glowing paths
 with optional animation. You can adjust the detection cutoffs for each type.
-For example, `protein and interacts with m1.r0` selects protein atoms in
-contact with representation 0 of molecule 1.
+The default hydrophobic cutoff is 0.45 nm (4.5 Å). The viewer shows only the
+closest qualifying carbon pair for each pair of residues.
+
+The selection `protein and interacts with m1.r0` selects protein atoms in
+contact with representation 0 of molecule 1. It uses the global cutoffs in
+**Settings → Interactions**. If a saved representation uses a larger cutoff,
+a dashed line can end at a residue that the selection omits.
 
 ### Colors, materials and images
 
