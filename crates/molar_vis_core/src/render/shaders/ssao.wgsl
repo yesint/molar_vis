@@ -10,8 +10,8 @@ struct Ssao {
     inv_proj: mat4x4<f32>,
     shadow_matrix: mat4x4<f32>, // view space -> light clip space
     params: vec4<f32>,          // radius, bias, ambient AO weight, perspective(1/0)
-    misc: vec4<f32>,            // render_w, render_h, shadow texel, diffuse AO weight
-    shadow_params: vec4<f32>,   // strength, bias, enabled, _
+    misc: vec4<f32>,            // render_w, render_h, shadow filter radius in map UV, diffuse AO weight
+    shadow_params: vec4<f32>,   // strength (0 = off), bias, _, softness
     cue: vec4<f32>,             // depth cue near, far, strength, mode
     fog: vec4<f32>,
     lighting: LightingFrame,
@@ -29,7 +29,7 @@ struct Ssao {
 // (fully shadowed). `textureSampleCompareLevel` (no derivatives) is used so it's
 // valid in the per-pixel control flow below.
 fn shadow_factor(p_view: vec3<f32>, normal_view: vec3<f32>) -> f32 {
-    if (u.shadow_params.z < 0.5 || u.shadow_params.x == 0.0) {
+    if (u.shadow_params.x <= 0.0) {
         return 1.0; // disabled
     }
     let lc = u.shadow_matrix * vec4<f32>(p_view, 1.0);
@@ -63,16 +63,13 @@ fn shadow_factor(p_view: vec3<f32>, normal_view: vec3<f32>) -> f32 {
     // zero there so changing the sign of nz cannot introduce a sharp shadow seam.
     let depth_slope = -2.0 * vec2<f32>(clip_normal.x, -clip_normal.y) / nz
         * smoothstep(0.0, 0.25, incidence);
-    let texel = u.misc.z; // 1/shadow_res (PCF step), from the settings
     var lit = 0.0;
-    let samples = select(128, 1, u.shadow_params.w <= 0.0);
-    let filter_width = texel * shadow_filter_width(u.shadow_params.w);
-    for (var i = 0; i < samples; i = i + 1) {
-        // Hard shadows have zero filter width; the disk sample is immaterial.
+    let filter_width = u.misc.z;
+    for (var i = 0; i < N; i = i + 1) {
         let o = ao_disk_offset(f32(i)) * filter_width;
         lit += textureSampleCompareLevel(shadow_map, shadow_samp, uv + o, z_ref + dot(depth_slope, o));
     }
-    lit /= f32(samples);
+    lit /= f32(N);
     // Smooth-normal terminator for closed molecular surfaces, matching the RT
     // hemisphere test. The depth map accounts for other occluders, not this side.
     let facing = dot(normal_view, -light_depth_dir);
@@ -111,7 +108,7 @@ fn local_preview(p: vec3<f32>, n: vec3<f32>, record: vec4<u32>, base: vec3<f32>)
     if (u.lighting.params.w < 0.5) { return vec3<f32>(0.0); }
     let field = local_field(p, n, record.y >> 16u, -1.0);
     var flux = field.total;
-    if (u.shadow_params.z > 0.5 && u.shadow_params.x > 0.0 && field.weight > 0.0) {
+    if (u.shadow_params.x > 0.0 && field.weight > 0.0) {
         let length_nm = length(field.delta);
         let reach = max(0.0, length_nm - field.radius - 0.01);
         for (var i = 1u; i <= 12u && reach > 0.0; i++) {
@@ -202,12 +199,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // A soft world-space threshold avoids 1/N contour steps when a blocker
         // crosses the numerical bias, especially on high-contrast dark materials.
         let above = smoothstep(bias, bias + max(0.1 * radius, 1e-4), height);
-        occ += range * above;
+        // A shallow neighbour hides little of the cosine-weighted sky. Without this
+        // weight, every gentle hollow of a molecular surface counts as a deep contact.
+        let elevation = max(height, 0.0) / max(dist, 1e-6);
+        occ += range * above * elevation * elevation * elevation;
     }
-    // A projected disk undercounts the blocked hemisphere around thin sheets.
-    // Amplify small coverages while preserving the endpoints.
+    // The disk spreads its samples over the whole radius, so few of them reach a
+    // steep blocker. The power restores the coverage that the tracer measures. It
+    // was fitted to traced images of five styles at radii from 0.2 to 0.8 nm.
     let open = 1.0 - occ / f32(N);
-    let blocked = 1.0 - open * open * open * open;
+    let open4 = open * open * open * open;
+    let blocked = 1.0 - open4 * open4 * open4 * open4;
     let ao = contact_visibility(blocked, vec2<f32>(strength, u.misc.w));
     let ambient = base * unpack_material(record.z).x * ao.ambient;
     let color = rig_shading(base * ao.diffuse, normal, view_dir, record.z, u.lighting, shadow_factor(p, normal), ambient)

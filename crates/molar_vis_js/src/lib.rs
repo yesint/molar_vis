@@ -946,7 +946,7 @@ impl Visualizer {
         );
     }
 
-    /// Real-time cast shadows: `strength` scales how dark shadowed areas get.
+    /// Real-time cast shadows: `strength` (0 to 1) scales how dark shadowed areas get.
     pub fn shadows(&self, enabled: bool, strength: f32) {
         send(
             &self.jobs,

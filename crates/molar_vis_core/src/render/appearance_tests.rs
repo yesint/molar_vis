@@ -183,10 +183,10 @@ fn zero_strength_raster_shader_paired_benchmark() {
     populate_rep(&renderer,&rs,&mut scene,crate::geometry::RepKind::Surface,crate::material::Material::Opaque);
     let current = renderer.lighting_pipeline.as_ref().unwrap().clone();
     let source = lit_shader_source(include_str!("shaders/ssao.wgsl"));
-    let guard = "u.shadow_params.z < 0.5 || u.shadow_params.x == 0.0";
+    let guard = "u.shadow_params.x <= 0.0";
     assert_eq!(source.matches(guard).count(),1);
     let original = ssao::build_pipeline_with_source(&rs.device,renderer.color_format,
-        &renderer.ssao_bgl,&source.replace(guard,"u.shadow_params.z < 0.5"));
+        &renderer.ssao_bgl,&source.replace(guard,"false"));
     let pipelines = [original,current];
     for ao in [0.0,0.6] {
         camera.ao.strength = ao;
@@ -1096,14 +1096,18 @@ fn traced_ao_detects_blockers_absent_from_the_depth_buffer() {
     camera.ao.enabled = true;
     camera.ao.radius = 0.8;
     camera.ao.strength = 1.0;
-    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::AoChalky);
+    // Strength 1 darkens ambient light only, so use a material that shows nothing else.
+    let mut options = Material::Opaque.options();
+    (options.ambient, options.diffuse, options.specular) = (1.0, 0.0, 0.0);
+    let ambient = Material::Opaque.with_options(options);
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, ambient);
     let (raster_open, trace_open) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     for i in 0..8 {
         let angle = i as f32 * std::f32::consts::TAU / 8.0;
         let pos = Vec3::new(0.45 * angle.cos(), 0.45 * angle.sin(), 0.30);
         scene.molecules[0].add_atom(&atom, pos).unwrap();
     }
-    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::AoChalky);
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, ambient);
     let (raster_blocked, trace_blocked) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     let mean = |image: &image::RgbaImage| {
         let mut sum = 0.0;
@@ -1135,7 +1139,7 @@ fn traced_ao_detects_blockers_absent_from_the_depth_buffer() {
 
 #[test]
 #[ignore = "requires native GPU; checks shadow acne, scene-size bias and penumbrae"]
-fn traced_shadows_keep_lit_surfaces_clean_and_soften_the_terminator() {
+fn traced_shadows_keep_lit_surfaces_clean_and_soften_cast_edges() {
     use crate::{geometry::RepKind, material::Material};
     let rs = gpu();
     let mut renderer = SceneRenderer::new(&rs, &crate::settings::RenderingSettings::default());
@@ -1170,14 +1174,35 @@ fn traced_shadows_keep_lit_surfaces_clean_and_soften_the_terminator() {
             .all(|(a, b)| (0..3).all(|c| a[c].abs_diff(b[c]) <= 1)),
         "shadow bias must not erase contacts or shift the terminator with scene bounds"
     );
+    // The key fades to zero at the terminator, so measure the penumbra of a cast
+    // shadow. The blocker is outside the view and its edge crosses the target.
+    let axis = camera.lighting.key_axis();
+    let position = axis + axis.any_orthonormal_vector() * 0.17;
+    let atom = molar::prelude::Atom::new().with_name("C").guess();
+    let raw = crate::data::RawMolecule::single_atom("shadow blocker", atom, position).unwrap();
+    scene.add(raw, &crate::settings::RepDefaults::default());
+    populate_rep_at(&renderer, &rs, &mut scene, 1, RepKind::Vdw, Material::AoChalky);
+    let mut shoot = |camera: &Camera| raster_and_trace(&mut renderer, &rs, &scene, camera).1;
+    let hard = shoot(&camera);
     camera.shadow.softness = 1.0;
-    let (_, soft) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
+    let soft = shoot(&camera);
+    camera.shadow.enabled = false;
+    let unshadowed = shoot(&camera);
+    assert!(
+        open.pixels().zip(unshadowed.pixels()).all(|(a, b)| (0..3).all(|c| a[c].abs_diff(b[c]) <= 1)),
+        "the blocker must stay outside the view"
+    );
+    camera.lighting.intensity = 0.0;
+    let keyless = shoot(&camera);
+    // Count pixels that receive between 10% and 90% of the key light.
     let partial = |im: &image::RgbaImage| {
         open.pixels()
+            .zip(keyless.pixels())
             .zip(im.pixels())
-            .filter(|(a, b)| {
-                let baseline = a[0] as f32;
-                baseline > 50.0 && b[0] as f32 > baseline * 0.1 && (b[0] as f32) < baseline * 0.9
+            .filter(|((open, dark), p)| {
+                let key = open[0] as f32 - dark[0] as f32;
+                let visible = (p[0] as f32 - dark[0] as f32) / key;
+                key > 30.0 && visible > 0.1 && visible < 0.9
             })
             .count()
     };
@@ -1188,7 +1213,7 @@ fn traced_shadows_keep_lit_surfaces_clean_and_soften_the_terminator() {
     );
     assert!(
         partial(&soft) > partial(&hard) + 100,
-        "finite light must soften the shadow terminator"
+        "finite light must soften the edge of a cast shadow"
     );
 }
 
@@ -1312,6 +1337,10 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
     camera.shadow.strength = 1.0;
     camera.shadow.softness = 0.0;
     let (_, hard) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
+    // Fill and ambient light remain on the side that faces away from the key.
+    let mut keyless = camera;
+    keyless.lighting.intensity = 0.0;
+    let (_, keyless) = raster_and_trace(&mut renderer, &rs, &scene, &keyless);
     let mol = &scene.molecules[0];
     let rep = &mol.reps[0];
     let bound = mol
@@ -1381,9 +1410,9 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
                 && facing.abs() > camera.shadow_uniform()[3] * 0.45 + 0.04
                 && open.get_pixel(x, y)[0] > 50
             {
-                let visibility = hard.get_pixel(x, y)[0] as f32 / open.get_pixel(x, y)[0] as f32;
-                assert!(if facing > 0.0 { visibility > 0.98 } else { visibility < 0.02 },
-                "smooth shadow terminator disagrees with the normal at ({x},{y}): {facing}, {visibility}");
+                let [shadowed, open, dark] = [&hard, &open, &keyless].map(|im| im.get_pixel(x, y)[0]);
+                assert!(if facing > 0.0 { shadowed as f32 > open as f32 * 0.98 } else { shadowed.abs_diff(dark) <= 1 },
+                "smooth shadow terminator disagrees with the normal at ({x},{y}): {facing}, {shadowed}, {open}, {dark}");
                 checked += 1;
             }
         }
@@ -1394,6 +1423,12 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
     camera.shadow.softness = 0.4;
     let (_, shadow) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     // Rejecting artificial exit hits must still preserve entry hits on a real blocker.
+    // Full strength also darkens the diffuse light that dominates this material.
+    camera.scene_radius = 1.0;
+    camera.shadow.enabled = false;
+    camera.ao.radius = 0.8;
+    camera.ao.strength = crate::camera::Ao::MAX_STRENGTH;
+    let (_, unblocked) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     let blocker_atom = molar::prelude::Atom::new().with_name("C").guess();
     let blocker = crate::data::RawMolecule::single_atom(
         "surface blocker",
@@ -1410,14 +1445,11 @@ fn smooth_surface_secondary_rays_do_not_create_triangle_patches() {
         RepKind::Surface,
         Material::AoChalky,
     );
-    camera.scene_radius = 1.0;
-    camera.shadow.enabled = false;
-    camera.ao.radius = 0.8;
     let (_, blocked) = raster_and_trace(&mut renderer, &rs, &scene, &camera);
     let mut blocker_darkening = 0.0;
     for y in 110..130 {
         for x in 150..170 {
-            blocker_darkening += ao.get_pixel(x, y)[0] as f64 - blocked.get_pixel(x, y)[0] as f64;
+            blocker_darkening += unblocked.get_pixel(x, y)[0] as f64 - blocked.get_pixel(x, y)[0] as f64;
         }
     }
     blocker_darkening /= 400.0;
@@ -2071,7 +2103,7 @@ fn precomputed_effect_kernel_matches_original_images() {
     scene.add(raw, &crate::settings::RepDefaults::default());
     let original = lit_shader_source(include_str!("shaders/ssao.wgsl"))
         .replace("return AO_DISK[u32(index)];", "let fi = index + 0.5; let angle = fi * 2.3999632; return vec2<f32>(cos(angle), sin(angle)) * sqrt(fi / AO_KERNEL_SIZE);")
-        .replace("let o = ao_disk_offset(f32(i)) * filter_width;", "let fi = f32(i) + 0.5; let angle = fi * 2.3999632; let o = vec2<f32>(cos(angle), sin(angle)) * sqrt(fi / f32(samples)) * texel * shadow_filter_width(u.shadow_params.w);");
+        .replace("let o = ao_disk_offset(f32(i)) * filter_width;", "let fi = f32(i) + 0.5; let angle = fi * 2.3999632; let o = vec2<f32>(cos(angle), sin(angle)) * sqrt(fi / AO_KERNEL_SIZE) * filter_width;");
     for ssaa in [1, 4] {
         let mut settings = crate::settings::RenderingSettings::default();
         settings.ssaa = ssaa;

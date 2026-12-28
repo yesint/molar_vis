@@ -110,12 +110,16 @@
   The diffuse weight affects the main and fill lights. Highlights, local emitters
   and diffuse bounces remain independent. Disabling AO sets both weights to zero, so
   neither renderer needs to scan the scene for materials that request AO.
-  To make thin ribbons more legible, the raster shader maps
-  the fraction of blocked screen samples `f` to `1 − (1 − f)⁴` before applying
-  the strength. The tracer measures hemisphere visibility directly.
+  The raster shader weights each blocked sample by the cube of its elevation
+  `height / distance` above the tangent plane. It maps the mean `f` of these
+  weights to `1 − (1 − f)¹⁶` before applying the strength. Both exponents were fitted
+  to traced images of five styles. The tracer measures hemisphere visibility directly.
 - **Cast shadows**. The first shadowed frame allocates the orthographic
-  `Depth32Float` map (default 2048²). The light camera includes displayed
-  periodic instances. Closed meshes cast from their exit faces and open meshes
+  `Depth32Float` map (default 2048²). `render/shadow.rs` fits the light volume to
+  the displayed casters, including periodic instances. The volume does not follow
+  the camera, so zooming and panning reuse the map. The filter radius is set in nm
+  and is at least 5 texels wide. The map resolution changes the detail of the edges
+  but not their softness. Closed meshes cast from their exit faces and open meshes
   cast on both sides. A 128-point filter estimates visibility for the main light.
   The tracer samples the same axis over a finite angle and tests the scene
   independently of the raster frustum. Shadows preserve fill and ambient light.

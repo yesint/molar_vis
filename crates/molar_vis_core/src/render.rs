@@ -26,6 +26,7 @@ mod line;
 mod mesh;
 mod point;
 mod raytrace;
+mod shadow;
 mod sphere;
 mod lighting;
 use lighting::LightingFrame;
@@ -86,26 +87,12 @@ const CAMERA_STRIDE: u64 = 256;
 //
 // Cast-shadow depth-map resolution (`SceneRenderer::shadow_res`, from the settings):
 // square, light-space (doesn't track the viewport); 2048² is ample for the molecular
-// scale with the disk PCF. The PCF texel size is fed to `ssao.wgsl` via the SSAO uniform's
-// `misc.z`, so it stays correct at any resolution.
+// scale with the disk PCF. The filter radius is set in nm (`shadow.rs`), so the
+// resolution changes the detail of the edges but not their softness.
 
 /// Use the same orientation for the depth map and the traced light disk.
 fn light_up(axis: Vec3) -> Vec3 {
     if axis.y.abs() > 0.99 { Vec3::X } else { Vec3::Y }
-}
-
-fn shadow_camera(view: Mat4, depth_range: [f32; 2], axis: Vec3) -> (Mat4, Mat4) {
-    let inv_view = view.inverse();
-    let eye = inv_view.transform_point3(Vec3::ZERO);
-    let fwd = inv_view.transform_vector3(Vec3::NEG_Z).normalize();
-    let center = eye + fwd * ((depth_range[0] + depth_range[1]) * 0.5);
-    let radius = ((depth_range[1] - depth_range[0]) * 0.5).max(0.1);
-    let light_world = inv_view.transform_vector3(axis).normalize();
-    let light_eye = center + light_world * (radius * 2.0);
-    (
-        Mat4::look_at_rh(light_eye, center, light_up(light_world)),
-        Mat4::orthographic_rh(-radius, radius, -radius, radius, radius * 0.5, radius * 3.5),
-    )
 }
 
 /// Keep molecule/representation indices stable while omitting cameras for hidden draws.
@@ -651,6 +638,8 @@ pub struct RepGpu {
     mesh: Option<MeshBuffers>,     // indexed triangles (cartoon)
     envelope: Option<envelope::Gpu>,
     emitters: std::sync::OnceLock<emitters::Samples>,
+    /// Extent of the shadow casters, used to fit the light volume.
+    bounds: Option<shadow::Bounds>,
 }
 
 impl RepGpu {
@@ -862,7 +851,7 @@ impl ShadowKey {
                 continue;
             }
             for (index, rep) in mol.reps.iter().enumerate() {
-                if !rep.visible || rep.material.is_transparent() || rep.params.has_glowing_path() {
+                if !shadow::rep_casts(rep) {
                     continue;
                 }
                 if rep.geometry_revision == 0
@@ -878,7 +867,7 @@ impl ShadowKey {
                 casters.push((mol.id, false, index, rep.geometry_revision));
             }
             for (index, mesh) in mol.meshes.iter().enumerate() {
-                if !mesh.state.visible || mesh.transparent() || mesh.state.style != crate::mesh::MeshStyle::Surface { continue; }
+                if !shadow::mesh_casts(mesh) { continue; }
                 if mesh.dirty { return None; }
                 casters.push((mol.id, true, index, mesh.revision));
             }
@@ -1443,8 +1432,7 @@ impl SceneRenderer {
     }
 
     fn ensure_shadow_map(&mut self, rs: &RenderState, camera: &crate::camera::Camera) {
-        let shadow = camera.shadow_uniform();
-        if self.lighting_pipeline.is_none() || shadow[2] == 0.0 || shadow[0] <= 0.0 { return; }
+        if self.lighting_pipeline.is_none() || camera.shadow_uniform()[0] <= 0.0 { return; }
         if self._shadow_depth_tex.width() != self.shadow_res {
             self.shadow_key = None;
             let device = &rs.device;
@@ -1653,6 +1641,7 @@ impl SceneRenderer {
         let device = &rs.device;
         RepGpu {
             emitters: Default::default(),
+            bounds: shadow::Bounds::of(geom),
             spheres: upload_buf(device, &geom.spheres, "spheres"),
             cylinders: upload_buf(device, &geom.cylinders, "cylinders"),
             lines: upload_buf(device, &geom.lines, "lines"),
@@ -1676,6 +1665,7 @@ impl SceneRenderer {
     pub fn update(&self, rs: &RenderState, gpu: &mut RepGpu, geom: &GeometryData) {
         let _timing = crate::performance::span("geometry-update");
         gpu.emitters.take();
+        gpu.bounds = shadow::Bounds::of(geom);
         let (device, queue) = (&rs.device, &rs.queue);
         update_buf(device, queue, &mut gpu.spheres, &geom.spheres, "spheres");
         update_buf(device, queue, &mut gpu.cylinders, &geom.cylinders, "cylinders");
@@ -1700,7 +1690,7 @@ impl SceneRenderer {
         let local = scene.molecules.iter().any(|m| m.visible &&
             (m.reps.iter().any(|r| r.visible && r.material.emits() && !r.params.has_glowing_path())
              || m.meshes.iter().any(|s| s.state.visible && s.state.material.emits())));
-        let lighting = local || ao_active || (shadow[2] > 0.5 && shadow[0] != 0.0);
+        let lighting = local || ao_active || shadow[0] > 0.0;
         let effects = self.lighting_pipeline.is_some() && (fog_fade || lighting);
         // On the measured late-depth path, removing an analytic impostor's
         // second output can slow its fragment shader. Keep that path unchanged;
@@ -1840,8 +1830,8 @@ impl SceneRenderer {
         // Cast-shadow map: add a light-space camera entry (rendered into the shadow
         // depth target below) and compute `shadow_matrix`, which maps any image's
         // view space → the light's clip space for the deferred shadow test. The
-        // light is a directional key; we fit an orthographic frustum to the scene's
-        // bounding sphere (center/radius recovered from the view + `depth_range`).
+        // light is a directional key. Its orthographic frustum fits the bounding sphere
+        // of the displayed casters, independently of the camera position.
         let (effects, normals) = self.effect_targets(scene, camera);
         let mut images = images;
         let has_transparent = has_transparent_geometry(scene);
@@ -1850,32 +1840,26 @@ impl SceneRenderer {
         if fx.emission {
             lighting.params[3] = 1.0;
         }
-        let shadow_on = shadow[2] > 0.5 && shadow[0] != 0.0 && self.lighting_pipeline.is_some();
+        let mut shadow_filter = 0.0;
+        let shadow_on = shadow[0] > 0.0 && self.lighting_pipeline.is_some();
         let (shadow_light_idx, shadow_matrix, shadow_images) = if shadow_on {
-            // The camera list still contains only the two base entries and
-            // displayed translations. Bound their union about the scene centre.
-            let extra = cameras[2..].iter().map(|cam| {
-                let v = Mat4::from_cols_array_2d(&cam.view);
-                (v.w_axis - view.w_axis).truncate().length()
-            }).fold(0.0, f32::max);
-            let range = [depth_range[0] - extra, depth_range[1] + extra];
-            let (light_view, light_proj) = shadow_camera(view, range, lighting.axis());
+            // Take the direction from the orientation itself. Inverting the view
+            // rounds differently at each zoom step and would miss the cached map.
+            let light = (camera.orientation * lighting.axis()).normalize();
+            let volume = shadow::Volume::new(scene);
+            shadow_filter = volume.filter_radius(shadow[3], self.shadow_res);
+            let (light_view, light_proj) = volume.camera(light);
             // Ortho (perspective = false) so the impostors ray-cast with parallel
             // rays in light space when filling the depth map.
-            cameras.push(CameraUniform::new(
-                light_view, light_proj, false, viewport, cue, BG, depth_range, 1.0, glow,
-            ));
+            let light_cam = |v: Mat4| CameraUniform::new(
+                v, light_proj, false, viewport, cue, BG, depth_range, 1.0, glow,
+            );
+            cameras.push(light_cam(light_view));
             let light_idx = cameras.len() as u32 - 1;
-            let inv = view.inverse();
-            let mut copies = images.clone();
-            for index in copies.iter_mut().flatten().flatten() {
-                if *index == 0 { *index = light_idx; continue; }
-                let v = Mat4::from_cols_array_2d(&cameras[*index as usize].view);
-                let offset = inv.transform_vector3((v.w_axis - view.w_axis).truncate());
-                let mut cam = cameras[light_idx as usize];
-                cam.view = (light_view * Mat4::from_translation(offset)).to_cols_array_2d();
-                *index = cameras.len() as u32;
-                cameras.push(cam);
+            let mut copies = prepare_periodic_cameras::<true>(scene, light_view, &mut cameras, light_cam);
+            // Entry 0 stands for the central copy in the shared helper.
+            for index in copies.iter_mut().flatten().flatten().filter(|i| **i == 0) {
+                *index = light_idx;
             }
             (light_idx, light_proj * light_view * view.inverse(), copies)
         } else {
@@ -2035,7 +2019,7 @@ impl SceneRenderer {
                 shadow_matrix,
                 shadow,
                 render_size,
-                1.0 / self.shadow_res as f32,
+                shadow_filter,
                 cue,
                 fade,
                 lighting,
@@ -2479,9 +2463,8 @@ impl SceneRenderer {
         let eye = camera.eye();
         let persp = if camera.is_perspective() { 1.0 } else { 0.0 };
         // Transform the rig used by the live view once for world-space rays.
-        let inv_view = view.inverse();
         let lighting = LightingFrame::new(camera.lighting, false);
-        let light = inv_view.transform_vector3(lighting.axis()).normalize();
+        let light = (camera.orientation * lighting.axis()).normalize();
         let bg = camera.background.clear_color();
         let shadow_u = light_up(light).cross(light).normalize();
         let shadow_v = light.cross(shadow_u);
@@ -2725,7 +2708,7 @@ impl SceneRenderer {
             }
             pass.set_bind_group(0, &self.camera_bind_group, &[off]);
             for mesh in &mol.meshes {
-                if !mesh.state.visible || mesh.transparent() || mesh.state.style != crate::mesh::MeshStyle::Surface { continue; }
+                if !shadow::mesh_casts(mesh) { continue; }
                 if let Some(m) = &mesh.gpu.mesh {
                     pass.set_pipeline(if mesh.closed { &self.mesh_shadow_pipeline } else { &self.open_mesh_shadow_pipeline });
                     pass.set_vertex_buffer(0, m.vertices.slice(..));
@@ -2734,7 +2717,7 @@ impl SceneRenderer {
                 }
             }
             for (ri, rep) in mol.reps.iter().enumerate() {
-                if !rep.visible || rep.material.is_transparent() || rep.params.has_glowing_path() {
+                if !shadow::rep_casts(rep) {
                     continue;
                 }
                 for &id in &images[mi][ri] {

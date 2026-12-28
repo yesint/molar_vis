@@ -833,7 +833,7 @@ impl Visualizer {
         )
     }
 
-    /// Real-time cast shadows: `strength` scales how dark shadowed areas get.
+    /// Real-time cast shadows: `strength` (0 to 1) scales how dark shadowed areas get.
     #[pyo3(signature = (enabled=true, strength=0.6))]
     fn shadows(&self, enabled: bool, strength: f32) -> PyResult<()> {
         send_job(

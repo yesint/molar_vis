@@ -441,7 +441,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json XDG_RUNTIME_DIR=/tmp
 Relevant existing tests include `molecular_appearance_matches_for_materials_effects_and_projections`,
 `materials_match_in_linear_and_srgb_targets`, `transparent_envelope_renders_duplicate_primitives_once`,
 `traced_ao_detects_blockers_absent_from_the_depth_buffer`,
-`traced_shadows_keep_lit_surfaces_clean_and_soften_the_terminator`,
+`traced_shadows_keep_lit_surfaces_clean_and_soften_cast_edges`,
 `capsule_shadow_rays_find_the_valid_exit`, `smooth_surface_secondary_rays_do_not_create_triangle_patches`,
 `mesh_update_replaces_indices_when_counts_match`, `pick_buffers_reuse_capacity_and_drop_removed_atoms`,
 and `raytrace_bindings_follow_scene_and_accumulator_replacement`.

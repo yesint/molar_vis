@@ -489,12 +489,13 @@ impl Camera {
         [self.ao.radius.max(1e-3), 0.015, strength.min(1.0), diffuse]
     }
 
-    /// Shadow parameters for the renderer: `[strength, bias, enabled, softness]`
+    /// Shadow parameters for the renderer: `[strength, bias, _, softness]`.
+    /// The strength is 0 when shadows are off, so it is the only switch to test.
     /// Bias is normalized light depth for the map; RT uses its own numerical offset.
     /// `softness` controls the map filter or traced light angular radius.
     pub fn shadow_uniform(&self) -> [f32; 4] {
-        let enabled = if self.shadow.enabled { 1.0 } else { 0.0 };
-        [self.shadow.strength, 0.0025, enabled, self.shadow.effective_softness()]
+        let strength = if self.shadow.enabled { self.shadow.strength.clamp(0.0, 1.0) } else { 0.0 };
+        [strength, 0.0025, 0.0, self.shadow.effective_softness()]
     }
 
     /// Sample-paths/pixel a ray trace runs before it stops — tuned to where the image stops
@@ -505,11 +506,12 @@ impl Camera {
     /// R-key still and the "Save image" render.
     pub fn rt_sample_target(&self) -> u32 {
         let ao_active = self.ao_uniform()[2] > 0.0;
+        let shadow_active = self.shadow_uniform()[0] > 0.0;
         if self.gi > 0.001 {
             48
-        } else if ao_active && self.shadow.enabled {
+        } else if ao_active && shadow_active {
             64
-        } else if ao_active || self.shadow.enabled {
+        } else if ao_active || shadow_active {
             32
         } else {
             12

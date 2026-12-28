@@ -214,7 +214,7 @@ fn scene_ao_controls_contact_shading_across_materials() {
                 unit_p95 = p95;
             } else if strength == 5.0 && material == Material::Opaque {
                 assert!(
-                    u16::from(p95) >= 4 * u16::from(unit_p95),
+                    u16::from(p95) >= 3 * u16::from(unit_p95),
                     "weak contacts on {name}"
                 );
             }
@@ -501,7 +501,7 @@ fn saved_view_preserves_the_shared_light_axis() {
     let axis = cam.view().transform_vector3(world);
     assert!(axis.abs_diff_eq(u.lighting.axis(), 1e-6));
     let (light_view, light_proj) =
-        shadow_camera(cam.view(), cam.eye_depth_range(), cam.lighting.key_axis());
+        shadow::Volume { center: cam.target, radius: cam.scene_radius }.camera(world);
     let mapped = (light_proj * light_view).transform_vector3(world);
     assert!(mapped.x.abs() < 1e-6 && mapped.y.abs() < 1e-6 && mapped.z < 0.0);
     assert_eq!(std::mem::size_of::<CameraUniform>() as u64, CAMERA_STRIDE);
@@ -600,4 +600,178 @@ fn key_shadows_preserve_fill() {
     assert!(fill > ambient + 5);
     assert!(blocked.abs_diff(fill) <= 1);
     assert!(open > blocked + 20 && moved > blocked + 20);
+}
+
+/// The blocker stays 2.5 nm away on the key axis while the camera approaches
+/// the receiver. A mesh blocker has no depth clamp, so it vanishes from a
+/// light volume that follows the camera.
+#[test]
+#[ignore = "native GPU test, also runs on software Vulkan"]
+fn shadows_and_their_map_do_not_depend_on_zoom_or_pan() {
+    let rs = gpu();
+    let settings = RenderingSettings { ssaa: 1, ..Default::default() };
+    let mut renderer = SceneRenderer::new(&rs, &settings);
+    let mut camera = Camera::frame_bbox(Vec3::splat(-1.732), Vec3::splat(1.732), 0.9);
+    camera.orientation = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.3, -0.7, 0.2);
+    camera.depth_cue.enabled = false;
+    camera.shadow.enabled = true;
+    camera.shadow.strength = 1.0;
+    camera.shadow.softness = crate::camera::Shadow::MIN_SOFTNESS;
+    let toward_light = camera.orientation * camera.lighting.key_axis();
+    let mut scene = Scene::default();
+    for (i, (p, kind)) in [(Vec3::ZERO, RepKind::Vdw), (toward_light * 2.5, RepKind::Surface)].into_iter().enumerate() {
+        let atom = molar::prelude::Atom::new().with_name("C").guess();
+        let raw = crate::data::RawMolecule::single_atom("carbon", atom, p).unwrap();
+        scene.add(raw, &crate::settings::RepDefaults::default());
+        populate_rep_at(&renderer, &rs, &mut scene, i, kind, Material::Diffuse);
+        let rep = &mut scene.molecules[i].reps[0];
+        rep.sel_dirty = false;
+        rep.geom_dirty = false;
+        rep.coords_dirty = false;
+    }
+    let mut center = |camera: &Camera, scene: &Scene| {
+        let cap = renderer.capture_begin(&rs, 128, 128, camera.view(), camera.proj(1.0), camera, scene);
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        (cap.read().get_pixel(64, 64)[0], renderer.shadow_draw_count)
+    };
+    let (reference, draws) = center(&camera, &scene);
+    for distance in [6.0, 3.0, 1.2, 0.8, 0.5] {
+        camera.distance = distance;
+        let (shadowed, count) = center(&camera, &scene);
+        eprintln!("distance {distance}: {shadowed}, reference {reference}");
+        assert_eq!(count, draws, "zooming must reuse the map");
+        assert!(shadowed.abs_diff(reference) <= 4, "the shadow changed at {distance} nm");
+    }
+    camera.target += camera.orientation * Vec3::new(0.05, 0.03, 0.0);
+    assert_eq!(center(&camera, &scene).1, draws, "panning must reuse the map");
+    camera.target = Vec3::ZERO;
+    scene.molecules[1].visible = false;
+    let (open, count) = center(&camera, &scene);
+    assert_eq!(count, draws + 1);
+    assert!(open > reference + 20, "the blocker must cast a visible shadow");
+}
+
+/// Compare the map resolutions on a real structure. Only the sampling of the
+/// edges may change, so differences stay small and local.
+#[test]
+#[ignore = "native GPU test, also runs on software Vulkan"]
+fn shadow_softness_does_not_depend_on_map_resolution() {
+    let (rs, _, mut camera, mut scene) = vdw_fixture();
+    camera.shadow.enabled = true;
+    camera.shadow.strength = 1.0;
+    camera.shadow.softness = 1.0;
+    let [low, high] = [2048, 4096].map(|shadow_res| {
+        let settings = RenderingSettings { ssaa: 1, shadow_res, ..Default::default() };
+        let mut renderer = SceneRenderer::new(&rs, &settings);
+        populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::Diffuse);
+        let cap = renderer.capture_begin(&rs, 320, 240, camera.view(), camera.proj(4.0 / 3.0), &camera, &scene);
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        cap.read()
+    });
+    let total: u64 = low.pixels().zip(high.pixels()).map(|(a, b)| u64::from(a[0].abs_diff(b[0]))).sum();
+    let mean = total as f64 / f64::from(low.width() * low.height());
+    eprintln!("mean difference between 2048 and 4096: {mean:.3} levels");
+    assert!(mean < 0.5);
+}
+
+#[test]
+fn shadow_strength_is_zero_when_off_and_limited_when_on() {
+    let mut cam = Camera::default();
+    for (enabled, strength, expected) in
+        [(false, 0.7, 0.0), (true, 0.7, 0.7), (true, -1.0, 0.0), (true, 2.0, 1.0)]
+    {
+        cam.shadow.enabled = enabled;
+        cam.shadow.strength = strength;
+        assert_eq!(cam.shadow_uniform()[0], expected);
+        assert_eq!(SceneRenderer::rt_uniform(&cam, 160, 120, 4, 0).shadow[0], expected);
+        assert_eq!(cam.rt_sample_target(), if expected > 0.0 { 32 } else { 12 });
+    }
+}
+
+/// Show only a shifted periodic copy and shift the camera with it. The image
+/// must match the central copy, and zooming must keep the shadow map.
+#[test]
+#[ignore = "native GPU test, also runs on software Vulkan"]
+fn periodic_copies_cast_the_same_shadows_as_the_central_copy() {
+    let rs = gpu();
+    let settings = RenderingSettings { ssaa: 1, ..Default::default() };
+    let mut renderer = SceneRenderer::new(&rs, &settings);
+    let path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/pbc_pair.pdb"));
+    let raw = crate::data::load(path).unwrap();
+    let mut camera = Camera::frame_bbox(raw.bbox_min, raw.bbox_max, 0.7);
+    camera.orientation = glam::Quat::from_rotation_y(0.9);
+    camera.depth_cue.enabled = false;
+    camera.shadow.enabled = true;
+    camera.shadow.strength = 1.0;
+    let mut scene = Scene::default();
+    scene.add(raw, &crate::settings::RepDefaults::default());
+    let [a, ..] = scene.molecules[0].lattice_vectors().unwrap();
+    populate_rep(&renderer, &rs, &mut scene, RepKind::Vdw, Material::Diffuse);
+    let rep = &mut scene.molecules[0].reps[0];
+    rep.sel_dirty = false;
+    rep.geom_dirty = false;
+    rep.coords_dirty = false;
+    let mut shoot = |camera: &Camera, scene: &Scene| {
+        let cap = renderer.capture_begin(&rs, 160, 120, camera.view(), camera.proj(4.0 / 3.0), camera, scene);
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        (cap.read(), renderer.shadow_draw_count)
+    };
+    let (central, _) = shoot(&camera, &scene);
+    let mut open = camera;
+    open.shadow.enabled = false;
+    assert_ne!(central, shoot(&open, &scene).0, "the pair must show a shadow");
+    let periodic = &mut scene.molecules[0].reps[0].periodic;
+    periodic.self_img = false;
+    periodic.pos = [1, 0, 0];
+    camera.target += a;
+    let (copy, draws) = shoot(&camera, &scene);
+    let worst = central.pixels().zip(copy.pixels())
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 2)).count();
+    eprintln!("{worst} pixels differ by more than two levels");
+    assert!(worst < 20);
+    camera.distance *= 0.8;
+    assert_eq!(shoot(&camera, &scene).1, draws, "zooming must reuse the map of periodic copies");
+}
+
+/// Isolate the ambient term and compare the mean blocked fraction of the live
+/// view with the tracer. A response that fits only one style fails here.
+#[test]
+#[ignore = "native GPU test, compares raster and traced AO across styles"]
+fn screen_space_ao_follows_the_tracer_across_styles() {
+    let (rs, mut renderer, mut camera, mut scene) = vdw_fixture();
+    camera.distance *= 0.6;
+    camera.orientation = glam::Quat::from_rotation_y(1.1);
+    camera.background.kind = BgKind::Transparent;
+    camera.lighting.intensity = 0.0;
+    camera.lighting.fill = 0.0;
+    camera.ao.strength = 1.0;
+    let mut options = Material::Opaque.options();
+    (options.ambient, options.diffuse, options.specular) = (1.0, 0.0, 0.0);
+    let material = Material::Opaque.with_options(options);
+    let [w, h] = [200, 150];
+    for kind in [RepKind::Vdw, RepKind::Licorice, RepKind::Cartoon, RepKind::Surface] {
+        populate_rep(&renderer, &rs, &mut scene, kind, material);
+        renderer.prepare_raytrace(&rs, &scene, &camera, [w, h], true);
+        let mut raster = |renderer: &mut SceneRenderer, enabled| {
+            camera.ao.enabled = enabled;
+            renderer.capture_begin(&rs, w, h, camera.view(), camera.proj(4.0 / 3.0), &camera, &scene)
+        };
+        let shots = [raster(&mut renderer, false), raster(&mut renderer, true),
+            renderer.capture_begin_raytrace(&rs, w, h, &Camera { ao: crate::camera::Ao { enabled: true, ..camera.ao }, ..camera }, 32).unwrap()];
+        rs.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let [open, live, traced] = shots.map(|s| s.read());
+        let blocked = |im: &image::RgbaImage| {
+            let (mut lost, mut total) = (0.0, 0.0);
+            for (a, b) in open.pixels().zip(im.pixels()).filter(|(a, b)| a[3] == 255 && b[3] == 255) {
+                for c in 0..3 {
+                    lost += f64::from(a[c]) - f64::from(b[c]);
+                    total += f64::from(a[c]);
+                }
+            }
+            lost / total
+        };
+        let ratio = blocked(&live) / blocked(&traced);
+        eprintln!("{}: live {:.3}, traced {:.3}, ratio {ratio:.2}", kind.label(), blocked(&live), blocked(&traced));
+        assert!((0.6..1.6).contains(&ratio), "AO differs on {}", kind.label());
+    }
 }

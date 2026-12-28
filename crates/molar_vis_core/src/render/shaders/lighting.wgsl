@@ -315,10 +315,6 @@ fn ao_disk_offset(index: f32) -> vec2<f32> {
 fn ao_range(distance: f32, radius: f32) -> f32 {
     return 1.0 - smoothstep(radius * 0.7, radius, distance);
 }
-fn shadow_filter_width(softness: f32) -> f32 {
-    // A disk footprint keeps soft cast-shadow edges smooth at close zoom.
-    return clamp(softness, 0.0, 1.0) * 50.0;
-}
 
 fn shadow_angular_radius(softness: f32) -> f32 {
     return clamp(softness, 0.0, 1.0) * 0.45;

@@ -986,7 +986,7 @@ pub struct RtUniform {
     pub light_dir: [f32; 4],
     /// radius (nm), bias, ambient AO weight, diffuse AO weight.
     pub ao: [f32; 4],
-    /// strength, world-space bias (nm), enabled, softness.
+    /// strength (0 = off), world-space bias (nm), _, softness.
     pub shadow: [f32; 4],
     /// Background clear color, w = GI strength.
     pub bg: [f32; 4],
@@ -1602,7 +1602,7 @@ impl Raytracer {
         const SHADOW_RAYS: u32 = 4; // must match raytrace.wgsl
         const RAY_BUDGET: u32 = 2_000_000;
         let ao_on = uniform.ao[2] > 0.0 && uniform.bg[3] < 1.0;
-        let shadow_on = uniform.shadow[2] > 0.5;
+        let shadow_on = uniform.shadow[0] > 0.0;
         let shadow_rays = if !shadow_on { 0 } else if uniform.shadow[3] > 0.0 { SHADOW_RAYS } else { 1 };
         // bg.w is the GI strength (0 = off); GI path-traces `GI_BOUNCES` extra bounces.
         let gi_bounces = if uniform.bg[3] > 0.001 { GI_BOUNCES } else { 0 };

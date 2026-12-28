@@ -563,16 +563,16 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   uses.
   **Appearance is shared with the live renderer.** `render/shaders/lighting.wgsl` supplies
   material shading (including primitive-specific fill lights), outline, depth cue,
-  shadow filter width and weighted-transparency formulas to both paths. Traced AO casts
+  and weighted-transparency formulas to both paths. Traced AO casts
   cosine-weighted rays into the surface hemisphere and sees 3D cavities/occluders absent
   from the raster depth buffer. Radius and bias retain their nm units and do not scale
-  with scene size; strength remains linear, without a contrast boost. Fog and normalized color clamping
+  with scene size; strength remains linear. Fog and normalized color clamping
   happen before deferred AO/shadow multiplication, as in the raster pass sequence.
   Both shadows use the same central light direction. RT samples a finite directional
   light, so penumbrae widen with blocker distance. It offsets origins along the surface
   normal by a small numerical bias in nm independent of scene size, rather than moving
   origins across shadow-map texels. Exit intersections preserve self-shadow on the back
-  of spheres/capsules. Raster softness controls its map filter; RT softness controls the
+  of spheres/capsules. Raster softness controls a map filter with a radius in nm (`render/shadow.rs`); RT softness controls the
   angular light radius (up to 0.15 radians). Background gradients, near/far clipping and material opacity are kept.
   GPU pixel regressions in `render/appearance_tests.rs` cover styles, projections, effects,
   outlines, transparency and linear/sRGB targets; shader validation also runs without a GPU.

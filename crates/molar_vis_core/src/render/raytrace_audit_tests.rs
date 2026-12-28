@@ -22,9 +22,9 @@ fn zero_strength_shadow_shader_paired_benchmark() {
     let mut traces = [Raytracer::new(&rs, renderer.color_format).unwrap(),
         Raytracer::new(&rs, renderer.color_format).unwrap()];
     let source = super::super::lit_shader_source(include_str!("shaders/raytrace.wgsl"));
-    let guard = "U.shadow.z <= 0.5 || U.shadow.x == 0.0";
+    let guard = "U.shadow.x <= 0.0";
     assert_eq!(source.matches(guard).count(), 1);
-    let original = source.replace(guard, "U.shadow.z <= 0.5");
+    let original = source.replace(guard, "false");
     let shader = rs.device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("shadow-guard-reference"), source: wgpu::ShaderSource::Wgsl(original.into()),
     });

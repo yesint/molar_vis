@@ -37,7 +37,7 @@ struct RtUniform {
     eye: vec4<f32>,             // xyz eye world, w = perspective flag
     light_dir: vec4<f32>,       // xyz world dir toward the key light (shadow ray)
     ao: vec4<f32>,              // radius (nm), bias, ambient AO weight, diffuse AO weight
-    shadow: vec4<f32>,          // strength, bias in nm, enabled, softness
+    shadow: vec4<f32>,          // strength (0 = off), bias in nm, _, softness
     bg: vec4<f32>,              // background (linear); w = GI strength
     cue: vec4<f32>,             // depth cue: near, far (eye-space), strength, mode
     fog_color: vec4<f32>,       // color the fog fades toward
@@ -582,7 +582,7 @@ fn effect_sample(index: u32) -> vec2<f32> {
 }
 
 fn shadow_at(s: Surf, light: vec3<f32>, sample: vec2<f32>) -> f32 {
-    if (U.shadow.z <= 0.5 || U.shadow.x == 0.0) { return 1.0; }
+    if (U.shadow.x <= 0.0) { return 1.0; }
     let angle = 6.2831853 * sample.x;
     let radius = sqrt(sample.y) * shadow_angular_radius(U.shadow.w);
     let dir = normalize(light + radius * (cos(angle) * U.shadow_u.xyz
@@ -629,7 +629,7 @@ fn blocked_fraction(s: Surf, sample_index: u32) -> f32 {
 // Local lighting is evaluated before fog and compositing at every hit.
 fn traced_local(s: Surf, seed: ptr<function, u32>) -> vec3<f32> {
     if (U.lighting.params.w < 0.5 || s.mat.y <= 0.0) { return vec3<f32>(0.0); }
-    let shadows = U.shadow.z > 0.5 && U.shadow.x > 0.0;
+    let shadows = U.shadow.x > 0.0;
     var u = -1.0;
     if (shadows) { u = rand(seed); }
     let field = local_field(s.p, s.nrm, owner_of(s.prim), u);
@@ -689,7 +689,7 @@ fn shade_surface(s: Surf, rd: vec3<f32>, light: vec3<f32>, axis: vec3<f32>,
     var diffuse_base = s.base;
     var indirect = s.base * s.mat.x;
     if (normal_tag(s.mat_raw) > 0.5) {
-        if (s.opacity >= 0.999 && U.shadow.z > 0.5 && U.shadow.x > 0.0 &&
+        if (s.opacity >= 0.999 && U.shadow.x > 0.0 &&
             U.lighting.key.w > 0.0 && dot(n, U.lighting.key.xyz) > 0.0) {
             let count = select(SHADOW_RAYS, 1u, U.shadow.w <= 0.0);
             var total = 0.0;

@@ -1356,8 +1356,11 @@ impl App {
 
     /// Real-time cast shadows: `strength` scales how dark shadowed areas get.
     pub fn set_shadows(&mut self, enabled: bool, strength: f32) {
+        if !strength.is_finite() {
+            return;
+        }
         self.camera.shadow.enabled = enabled;
-        self.camera.shadow.strength = strength;
+        self.camera.shadow.strength = strength.clamp(0.0, 1.0);
         self.view_dirty = true;
     }
 

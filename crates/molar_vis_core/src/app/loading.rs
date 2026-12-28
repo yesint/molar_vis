@@ -110,6 +110,16 @@ impl App {
         self.view_dirty = true;
     }
 
+    /// Startup files load in the background unless a debug hook is set, so a test
+    /// that reads the scene must wait for them.
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(super) fn finish_loading(&mut self) {
+        let ctx = self.loading_context.clone();
+        while self.service_loading(&ctx) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Poll without blocking. Applying completed data is the only scene mutation.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn service_loading(&mut self, ctx: &egui::Context) -> bool {

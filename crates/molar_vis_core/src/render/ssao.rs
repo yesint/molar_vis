@@ -13,10 +13,10 @@ pub struct SsaoUniform {
     pub shadow_matrix: [[f32; 4]; 4],
     /// `[radius, bias, ambient AO weight, perspective(1/0)]`.
     pub params: [f32; 4],
-    /// `[render_w, render_h, shadow_texel, diffuse AO weight]` (SSAA target size in pixels; the
-    /// `1/shadow_res` PCF texel step for the cast-shadow lookup).
+    /// `[render_w, render_h, shadow filter radius, diffuse AO weight]` (SSAA target size in
+    /// pixels; the filter radius is a fraction of the shadow-map width).
     pub misc: [f32; 4],
-    /// `[strength, bias, enabled, _]` for the cast-shadow test.
+    /// `[strength, bias, _, softness]` for the cast-shadow test. Zero strength disables it.
     pub shadow_params: [f32; 4],
     /// Depth-cue `[near, far, strength, mode]`, as in `CameraUniform::cue`.
     pub cue: [f32; 4],
@@ -28,7 +28,7 @@ pub struct SsaoUniform {
 
 impl SsaoUniform {
     /// `ao` is `[radius, bias, ambient weight, diffuse weight]`, `shadow` is `[strength, bias,
-    /// enabled, _]` (enables handled by the caller / shader). `cue` is the depth cue;
+    /// _, softness]`, as in `Camera::shadow_uniform`. `cue` is the depth cue;
     /// `fog_fade` makes the pass fade coverage by it (transparent background).
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -38,7 +38,7 @@ impl SsaoUniform {
         shadow_matrix: Mat4,
         shadow: [f32; 4],
         render_size: [u32; 2],
-        shadow_texel: f32,
+        shadow_filter: f32,
         cue: [f32; 4],
         fog_fade: bool,
         lighting: super::LightingFrame,
@@ -49,7 +49,7 @@ impl SsaoUniform {
             inv_proj: proj.inverse().to_cols_array_2d(),
             shadow_matrix: shadow_matrix.to_cols_array_2d(),
             params: [ao[0], ao[1], ao[2], if perspective { 1.0 } else { 0.0 }],
-            misc: [render_size[0] as f32, render_size[1] as f32, shadow_texel, ao[3]],
+            misc: [render_size[0] as f32, render_size[1] as f32, shadow_filter, ao[3]],
             shadow_params: shadow,
             cue,
             lighting,

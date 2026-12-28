@@ -432,6 +432,7 @@ mod tests {
             files: vec![vec![tpath("jak2.pdb")], vec![tpath("jak2_inhs.sd")]],
             ..Default::default()
         }).unwrap();
+        app.finish_loading();
         let output = tpath("../target/jak2-group-debug");
         std::fs::create_dir_all(&output).unwrap();
         assert_eq!(app.scene.groups.len(), 1);
@@ -1823,6 +1824,7 @@ mod unobstructed_render_tests {
             files: vec![vec![root.join("tests/jak2.pdb")], vec![root.join("tests/jak2_inhs.sd")]],
             ..Default::default()
         }).unwrap();
+        app.finish_loading();
         app.last_size = [640, 360];
         app.set_rep_style(0, 0, "cartoon").unwrap();
         let protein = &mut app.scene.molecules[0].reps[0];
