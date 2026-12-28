@@ -15,7 +15,7 @@ name = "molar_vis"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.27", features = ["extension-module"] }
+pyo3 = { version = "0.29", features = ["extension-module"] }
 # pymolar as an rlib: its pyclasses (System/Sel) cross the FFI boundary into the
 # viewer, and `register_molar` re-exports them into this module.
 molar_python = { workspace = true }

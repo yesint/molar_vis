@@ -20,7 +20,7 @@ wasm-pack build crates/molar_vis_js --target web --out-dir web/pkg   # browser J
 
 **Native Python module** (`crates/molar_vis_py`, M26): `import molar_vis` to drive the viewer
 from Python/Jupyter (see that crate + the *Native Python module* notes below). Build/install with
-maturin into an active venv (the extension uses pyo3 0.27):
+maturin into an active venv (the extension uses PyO3 0.29):
 
 ```sh
 python -m venv .venv && source .venv/bin/activate && pip install maturin numpy
@@ -315,21 +315,21 @@ representations. Drop the viewer handle when the host closes the viewer.
 
 eframe / egui / egui-wgpu **0.34.3**, wgpu **29.0.3**, egui-phosphor **0.12** (icon font),
 glam **0.32** (GPU/camera math), nalgebra **0.34** (molar boundary), bytemuck **1.25**,
-molar **2.4.2** (crates.io version pinned in `Cargo.toml`, `default-features=false` →
+molar **2.5.1** (crates.io version pinned in `Cargo.toml`, `default-features=false` →
 `Float=f32`; **edition 2024, MSRV 1.85** — see [molar integration](MOLAR.md)),
-molar_ff **2.4.2** (the same registry release provides GAFF/GAFF2 typing and a fixed Espaloma
+molar_ff **2.5.0** (provides GAFF/GAFF2 typing and a fixed Espaloma
 charge kernel without `tract` or a general ONNX runtime; the cleanup backend runs on native and WebAssembly),
 **egui-stylesheet 0.1** (the theme sheets — our own published crate, developed in the sibling repo
 `../egui-stylesheet` outside this workspace; it pulls `toml` and turns on egui's `serde` feature).
 **`molar_vis_py` only** (native Python module, M26):
-pyo3 **0.27** (`extension-module`) + `molar_python` (rlib, the pymolar bindings) + winit **0.30**,
+PyO3 **0.29** (`extension-module`) + `molar_python` (rlib, the pymolar bindings) + winit **0.30**,
 built as a wheel with **maturin**. GROMACS 2026.1 available as `gmx`.
 
-This development tree uses crates.io dependencies and pins all three Molar
-packages to version `2.4.2`, which includes the Amber minimization API. Python
-and core molecular types use the same release.
-`Cargo.lock` pins the full dependency graph. Install the viewer with
-`cargo install molar_vis --version 0.3.0 --locked`.
+The workspace pins `molar` to `2.5.1` for nonperiodic XTC trajectories.
+The Python bindings (`molar_python` 2.5.2) and the force field (`molar_ff`
+2.5.0) use the same `molar` core as the viewer. PyO3 0.29 supports Python 3.15.
+`Cargo.lock` pins the full dependency graph. To install this version from
+the workspace root, run `cargo install --path crates/molar_vis --locked`.
 For local development, use temporary `[patch.crates-io]` entries pointing to
 `../molar/molar`, `../molar/molar_ff`, `../molar/molar_python`, or
 `../egui-stylesheet`; do not commit those overrides. Publish dependency changes
@@ -346,9 +346,9 @@ first, then update the workspace's registry version requirements and lockfile.
 
 Molar 2.4.1 includes the external PEG hooks used by the selection resolver.
 For local development, use temporary `[patch.crates-io]` entries for the adjacent
-Molar checkout, keeping the core, Python, and force-field packages on the same
-version. Publish Molar changes before updating the viewer's registry dependencies;
-do not commit a local path override.
+Molar checkout. Check that the Python and force-field packages use the same
+`molar` core as the viewer. Publish Molar changes before updating the viewer's
+registry dependencies and keep local path overrides out of commits.
 
 Run the resolver tests with
 `cargo test --manifest-path ../molar/Cargo.toml -p molar --no-default-features --test selection_resolver`.
@@ -359,7 +359,7 @@ session, then vary this time to compare rotation with a fixed camera.
 
 ## Developing the Amber cleanup backend
 
-The `molar_ff::amber` nonbonded/minimizer API is available in MolAR 2.4.2.
+The `molar_ff` 2.5.0 crate provides the `molar_ff::amber` nonbonded/minimizer API.
 The workspace uses this registry release directly, so normal Cargo commands
 need no local checkout or command-line override:
 

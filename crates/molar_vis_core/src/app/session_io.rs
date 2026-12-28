@@ -425,6 +425,11 @@ impl App {
         else {
             return;
         };
+        self.begin_session_load(path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn begin_session_load(&mut self, path: std::path::PathBuf) {
         let bonds = self.settings.behavior.bond_params();
         self.begin_loading(move || {
             let json = std::fs::read_to_string(&path).map_err(|e| format!("can't read {}: {e}", path.display(), e = crate::errors::error_chain(&e)))?;

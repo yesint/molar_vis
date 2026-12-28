@@ -32,11 +32,11 @@ serde_json = "1"
 #   egui-stylesheet = { path = "../egui-stylesheet" }
 # and don't commit it.
 egui-stylesheet = "0.1"
-# Published Molar packages use the same release so Rust and Python types unify.
+# All bindings and the force field share one molar core for compatible Rust types.
 # The default coordinate precision is f32; the fixed Espaloma kernel needs no ONNX runtime.
-molar = { version = "=2.4.2", default-features = false }
-molar_python = { version = "=2.4.2" }
-molar_ff = { version = "=2.4.2", default-features = false }
+molar = { version = "=2.5.1", default-features = false }
+molar_python = { version = "=2.5.2" }
+molar_ff = { version = "=2.5.0", default-features = false }
 
 # Debuggable own-code, fast dependencies (wgpu/molar hot loops) in dev builds.
 [profile.dev]

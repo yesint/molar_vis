@@ -247,6 +247,12 @@ cargo build --release -p molar_vis
 cargo run --release -p molar_vis -- protein.pdb
 ```
 
+Open a saved session with its molecules, camera and representations:
+
+```sh
+molar_vis scene.mvs
+```
+
 Load a structure and its trajectory together, or use `-m` to start another molecule:
 
 ```sh
@@ -267,8 +273,9 @@ with interactions and receptor pocket lines. Both flags are required, in either
 order, and cannot be combined with ordinary molecule arguments. `--receptor` and
 `--ligand` are equivalent long options.
 
-Dependencies come from crates.io. MolAR 2.4.2 provides the Amber minimization
-API; no sibling repository checkouts are required.
+The source build uses MolAR 2.5.1, which reads XTC frames with an all-zero box
+matrix as nonperiodic frames. The Amber minimization API comes from `molar_ff`
+2.5.0. Cargo downloads both crates from crates.io.
 Supported molecular formats are provided by MolAR, including PDB, GRO, XYZ,
 SDF/MOL and trajectory formats such as XTC, TRR and DCD. Availability of some
 formats depends on the platform and enabled MolAR features.

@@ -784,6 +784,16 @@ impl App {
             }
         }
 
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(path) = launch.session {
+            if defer_startup {
+                app.begin_session_load(path);
+                app.mark_command_line_loading();
+            } else {
+                app.load_session_file(&path)?;
+            }
+        }
+
         // Verification hooks (native): exercise the session save/load round-trip
         // headlessly, since the rfd file dialogs can't be driven in a headless run.
         // MOLAR_VIS_DEBUG_LOAD_SESSION=<path> replaces the scene from a session

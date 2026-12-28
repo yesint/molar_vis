@@ -15,6 +15,8 @@ pub struct AppLaunch {
     pub files: Vec<Vec<PathBuf>>,
     /// Docking startup uses the same receptor/pose loader as the docking dialog.
     pub docking: Option<DockingLaunch>,
+    /// Saved visualization state to restore as the whole document.
+    pub session: Option<PathBuf>,
 }
 
 /// Files supplied by `-r`/`--receptor` and `-l`/`--ligand`.
@@ -41,6 +43,7 @@ where
     let mut side = Side::Files;
     let mut ordinary = Vec::new();
     let mut current = Vec::new();
+    let mut session = None;
     let mut molecule_flag = false;
     let mut receptor = Vec::new();
     let mut ligands = Vec::new();
@@ -89,15 +92,28 @@ where
                 arg.to_string_lossy()
             ));
         }
-        match side {
-            Side::Files => current.push(PathBuf::from(arg)),
-            Side::Receptor => receptor.push(PathBuf::from(arg)),
-            Side::Ligands => ligands.push(PathBuf::from(arg)),
+        let path = PathBuf::from(arg);
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mvs")) {
+            if session.replace(path).is_some() {
+                return Err("open one .mvs session at a time".into());
+            }
+        } else {
+            match side {
+                Side::Files => current.push(path),
+                Side::Receptor => receptor.push(path),
+                Side::Ligands => ligands.push(path),
+            }
         }
         pending = None;
     }
     if let Some(flag) = pending {
         return Err(format!("{flag} requires at least one file"));
+    }
+    if let Some(path) = session {
+        if docking || molecule_flag || !ordinary.is_empty() || !current.is_empty() {
+            return Err("open a .mvs session on its own".into());
+        }
+        return Ok(AppLaunch { session: Some(path), ..Default::default() });
     }
     if docking {
         if !ordinary.is_empty() || !current.is_empty() || molecule_flag {
@@ -110,8 +126,8 @@ where
             return Err("docking requires -l LIGAND_FILES...".into());
         }
         Ok(AppLaunch {
-            files: vec![],
             docking: Some(DockingLaunch { receptor, ligands }),
+            ..Default::default()
         })
     } else {
         if !current.is_empty() {
@@ -119,7 +135,7 @@ where
         }
         Ok(AppLaunch {
             files: ordinary,
-            docking: None,
+            ..Default::default()
         })
     }
 }
@@ -441,6 +457,21 @@ mod docking_cli_tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn session_is_a_standalone_document() {
+        for name in ["D12/D12.mvs", "my scene.MVS", "-scene.mvs"] {
+            let launch = parse_launch_args(["--", name]).unwrap();
+            assert_eq!(launch.session, Some(PathBuf::from(name)));
+            assert!(launch.files.is_empty() && launch.docking.is_none());
+        }
+        for args in [
+            vec!["a.mvs", "b.mvs"], vec!["a.pdb", "b.mvs"], vec!["a.mvs", "-m", "b.pdb"],
+            vec!["-r", "a.pdb", "-l", "b.mvs"], vec!["a.mvs", "-r", "b.pdb", "-l", "c.sdf"],
+        ] {
+            assert!(parse_launch_args(&args).is_err(), "accepted {args:?}");
+        }
     }
 
     #[test]

@@ -11,6 +11,7 @@ const USAGE: &str = "\
 molar_vis — a modern molecular viewer
 
 USAGE:
+    molar_vis SESSION.mvs
     molar_vis [FILES...] [-m FILES...] ...
     molar_vis -r RECEPTOR_FILES... -l LIGAND_FILES...
 
@@ -24,6 +25,7 @@ Both flags are required; order is arbitrary. Docking flags cannot be mixed with
 ordinary molecule arguments. Use -- before filenames beginning with '-'.
 
 EXAMPLES:
+    molar_vis scene.mvs                  restore a saved session
     molar_vis -r receptor.pdb -l poses.sdf    docking poses
     molar_vis -r receptor.pdb receptor.xtc -l pose1.pdb pose2.pdb
     molar_vis a.pdb                      one molecule
