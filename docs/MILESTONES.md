@@ -1059,3 +1059,12 @@ after the depth test. An earlier fade in each fragment let far atoms show throug
 ones, depending on draw order; `transparent_background_fog_ignores_draw_order` covers it. Transparent reps and antialiased edges keep
 partial alpha, because the readback un-premultiplies. MP4 has no alpha and shows the
 scene over black. Existing sessions load unchanged (a new enum variant only).
+
+## Faster large scenes
+
+Atoms and bonds of large representations are drawn in spatial groups, nearest first, and groups
+outside the view are skipped. The viewport calculates AO and shadows once per window pixel and
+interpolates them by depth and normal; saved images and movies calculate every supersampled pixel.
+With 375k VDW atoms filling the window, the GPU frame time decreased from 173 to 73 ms.
+Browsers cannot declare conservative fragment depth yet, so nearest-first order gives them no
+early depth rejection. See [the measurements](RENDERING_PERFORMANCE_PLAN.md).

@@ -293,7 +293,7 @@ pub(super) fn draws<'a>(scene: &'a Scene, images: &[Vec<Vec<u32>>], cameras: &mu
 
 impl SceneRenderer {
     pub(super) fn surface_effects(&mut self, rs: &RenderState, encoder: &mut wgpu::CommandEncoder,
-        draws: &Draws<'_>, scale: u32, effects: Effects, transparent_bg: bool) {
+        draws: &Draws<'_>, cameras: &[CameraUniform], scale: u32, effects: Effects, transparent_bg: bool) {
         let device = &rs.device;
         let size = self.targets.size;
         let pipes = self.mask_pipelines.get_or_insert_with(||
@@ -323,7 +323,8 @@ impl SceneRenderer {
                     pass.set_bind_group(1, &env.binding, &[]);
                 }
                 pass.set_bind_group(0, &self.camera_bind_group, &[cam * CAMERA_STRIDE as u32]);
-                gpu.draw_primitives(&mut pass, &pipes.point, &pipes.sphere, &pipes.cylinder, &pipes.line);
+                gpu.draw_primitives(&mut pass, &pipes.point, &pipes.sphere, &pipes.cylinder, &pipes.line,
+                    &cameras[cam as usize]);
                 gpu.draw_mesh(&mut pass, &pipes.mesh);
             }
         }

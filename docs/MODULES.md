@@ -574,6 +574,8 @@ empty). **Modern module layout** (`<module>.rs` + `<module>/`, no `mod.rs`).
   origins across shadow-map texels. Exit intersections preserve self-shadow on the back
   of spheres/capsules. Raster softness controls a map filter with a radius in nm (`render/shadow.rs`); RT softness controls the
   angular light radius (up to 0.15 radians). Background gradients, near/far clipping and material opacity are kept.
+  `render/chunks.rs` sorts large sphere/cylinder buffers into spatial groups, skips groups outside the
+  view and draws the nearest first.
   GPU pixel regressions in `render/appearance_tests.rs` cover styles, projections, effects,
   outlines, transparency and linear/sRGB targets; shader validation also runs without a GPU.
   Drives the raytraced "Save image" **and the R-key viewport still**, both **frame-pumped** so the UI

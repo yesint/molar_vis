@@ -329,6 +329,7 @@ impl SceneRenderer {
         encoder: &mut wgpu::CommandEncoder,
         scene: &Scene,
         images: &[Vec<Vec<u32>>],
+        cameras: &[CameraUniform],
     ) {
         let [width, height] = self.targets.size;
         let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
@@ -398,6 +399,7 @@ impl SceneRenderer {
                         &pipes.sphere,
                         &pipes.cylinder,
                         &pipes.line,
+                        &cameras[cam as usize],
                     );
                     rep.gpu.draw_mesh(
                         &mut pass,

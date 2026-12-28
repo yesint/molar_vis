@@ -111,6 +111,24 @@ passes/submissions; tile compute is not a full frame. Profile each scenario sepa
 repeat at least five runs. Diagnostic timings include profiling/readback overhead. Idle does
 not create queries or request animation. Browsers retain the no-query/no-CPU-clock fallback.
 
+### Large scenes: spatial groups and window-resolution occlusion (2026-12-28)
+
+Items 1 and 8. Median GPU pass times in ms on an integrated Radeon (RADV REMBRANDT) with early
+depth tests, 375 548 atoms, 1600×1000, SSAA 2, rotating camera, AO and shadows on. The old and
+new paths ran in turn in one process.
+
+| View | Opaque | Shadow map | AO + shadow |
+| --- | --- | --- | --- |
+| VDW, whole system | 15.2 → 7.7 | 4.5 → 2.0 | 31.5 → 18.2 |
+| VDW, filled window | 56.0 → 19.0 | 4.5 → 2.1 | 112.9 → 51.6 |
+| Licorice, whole system | 11.9 → 9.2 | 3.8 → 1.8 | 32.8 → 37.6 |
+| Licorice, filled window | 33.4 → 20.1 | 4.0 → 2.8 | 111.5 → 68.6 |
+
+Bonds that are only a few pixels wide gain nothing from the coarse pass, because many pixels
+need their own calculation. The grouping adds 7 ms (VDW) or 12 ms (Licorice) of CPU time to
+each geometry upload, also during playback (test profile). `large_scene.rs` compares the images: groups change none
+of them beyond isolated ties, and the coarse pass changes the mean by less than 0.6 of 255 levels.
+
 ## Current baseline
 
 Already implemented:

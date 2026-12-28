@@ -231,6 +231,8 @@ fn transparency_targets_allocate_on_demand() {
     assert_ne!(rs.adapter.get_info().device_type,wgpu::DeviceType::Cpu);
     let settings = crate::settings::RenderingSettings::default();
     let mut renderers = [SceneRenderer::new(&rs,&settings),SceneRenderer::new(&rs,&settings)];
+    // The viewport must match the captures below, which calculate AO for every pixel.
+    for renderer in &mut renderers { renderer.fast_occlusion = false; }
     let raw = crate::data::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"),"/../../tests/2lao.pdb"))).unwrap();
     let mut camera = Camera::frame_bbox(raw.bbox_min,raw.bbox_max,0.8);
     camera.background.kind = BgKind::Gradient;
@@ -1926,7 +1928,7 @@ fn depth_only_shadows_match_opaque_pipeline_depth() {
                 multiview_mask: None,
             });
             let images: Vec<_> = scene.molecules.iter().map(|m| vec![vec![0]; m.reps.len()]).collect();
-            renderer.draw_shadow_casters(&mut pass, scene, 0, &images);
+            renderer.draw_shadow_casters(&mut pass, scene, 0, &images, &[bytemuck::Zeroable::zeroed()]);
         }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
@@ -3641,3 +3643,4 @@ fn emission_lights_cartoon_beyond_the_halo() {
 }
 
 mod lighting_audit;
+mod large_scene;

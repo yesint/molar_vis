@@ -25,13 +25,41 @@ pub(super) struct Bounds {
 }
 
 impl Bounds {
-    const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
+    pub const EMPTY: Self = Self { min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
 
     fn add(&mut self, p: Vec3, radius: f32) {
         if p.is_finite() && radius.is_finite() {
             self.min = self.min.min(p - radius);
             self.max = self.max.max(p + radius);
         }
+    }
+
+    pub fn add_sphere(&mut self, s: &SphereInstance) {
+        self.add(s.center.into(), s.radius);
+    }
+
+    pub fn add_cylinder(&mut self, c: &CylinderInstance) {
+        let (p0, p1) = (Vec3::from(c.p0), Vec3::from(c.p1));
+        // Flared strands bulge beyond the nominal radius. Parallel strands
+        // shift sideways in a direction that depends on the view.
+        let flare = if c.profile[1] > 0.0 {
+            let r0 = c.profile[0].hypot(c.profile[1]);
+            let r1 = (p0.distance(p1) - c.profile[2]).hypot(c.profile[3]);
+            r0.max(r1) + c.smoothing * r0.min(r1) / 3.0
+        } else {
+            0.0
+        };
+        let radius = c.radius.max(flare) + (c.offset[0] * c.offset[1]).abs();
+        self.add(p0, radius);
+        self.add(p1, radius);
+    }
+
+    pub fn center(&self) -> Vec3 {
+        (self.min + self.max) * 0.5
+    }
+
+    pub fn half(&self) -> Vec3 {
+        (self.max - self.min) * 0.5
     }
 
     fn finish(self) -> Option<Self> {
@@ -42,22 +70,10 @@ impl Bounds {
     pub fn of(geom: &GeometryData) -> Option<Self> {
         let mut b = Self::EMPTY;
         for s in &geom.spheres {
-            b.add(s.center.into(), s.radius);
+            b.add_sphere(s);
         }
         for c in &geom.cylinders {
-            let (p0, p1) = (Vec3::from(c.p0), Vec3::from(c.p1));
-            // Flared strands bulge beyond the nominal radius. Parallel strands
-            // shift sideways in a direction that depends on the light.
-            let flare = if c.profile[1] > 0.0 {
-                let r0 = c.profile[0].hypot(c.profile[1]);
-                let r1 = (p0.distance(p1) - c.profile[2]).hypot(c.profile[3]);
-                r0.max(r1) + c.smoothing * r0.min(r1) / 3.0
-            } else {
-                0.0
-            };
-            let radius = c.radius.max(flare) + (c.offset[0] * c.offset[1]).abs();
-            b.add(p0, radius);
-            b.add(p1, radius);
+            b.add_cylinder(c);
         }
         for v in &geom.mesh.vertices {
             b.add(v.pos.into(), 0.0);

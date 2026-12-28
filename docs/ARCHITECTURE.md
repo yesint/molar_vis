@@ -74,6 +74,16 @@
   to plain late-Z, unchanged. **Surfaces/cartoon** are plain meshes (no `frag_depth`) so the GPU
   already early-Zs them — no change needed. Set `MOLAR_VIS_NO_EARLY_Z=1` to force the feature
   off (the A/B verification + escape hatch).
+  **Spatial groups** (`render/chunks.rs`): `RepGpu` stores 8192 or more opaque spheres or
+  cylinders cell by cell on a regular grid (about 512 instances in a cell, linear-time sort on
+  each upload). Each pass skips the cells outside the sides of its view volume and draws the
+  near cells first, so early-Z rejects most hidden fragments. The shadow pass uses the light
+  view in the same way; casters outside the camera view stay in the map. Periodic copies are
+  drawn nearest first. Transparent reps keep the original order, because their envelope refers
+  to instances by index. The image does not depend on the groups. For this reason the
+  orthographic near plane has no gap: atoms in front of the near plane all get depth 0, and
+  their draw order would then select the visible one. Perspective keeps a gap of 2 % of the
+  scene radius. Without early-Z (browsers) only the skipped cells save time.
   Native device creation also requests the adapter's supported `max_buffer_size`,
   rather than wgpu's default 256 MiB cap, so large molecular geometry can use
   buffers above that default when the hardware supports them.
@@ -114,6 +124,12 @@
   `height / distance` above the tangent plane. It maps the mean `f` of these
   weights to `1 − (1 − f)¹⁶` before applying the strength. Both exponents were fitted
   to traced images of five styles. The tracer measures hemisphere visibility directly.
+  With SSAA above 1, the viewport calculates AO and shadow visibility once for each window
+  pixel (`fs_occlusion`, `ssao::Occlusion`). The lighting pass interpolates between the
+  samples that lie on the surface of the shaded pixel, by plane distance and normal. A pixel
+  without such a sample (thin parts, some silhouettes) gets its own calculation. Exported
+  images and movies calculate every supersampled pixel. `MOLAR_VIS_FULL_OCCLUSION=1` does the
+  same in the viewport, for comparison.
 - **Cast shadows**. The first shadowed frame allocates the orthographic
   `Depth32Float` map (default 2048²). `render/shadow.rs` fits the light volume to
   the displayed casters, including periodic instances. The volume does not follow

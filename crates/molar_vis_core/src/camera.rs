@@ -553,7 +553,11 @@ impl Camera {
     pub fn proj(&self, aspect: f32) -> Mat4 {
         let aspect = aspect.max(1e-3);
         let d = self.clip_depth();
-        let znear = (d - self.scene_radius).max(self.scene_radius * 0.02).max(1e-4);
+        // Atoms in front of the near plane all get depth 0, so their draw order would
+        // decide which one is visible. Linear orthographic depth needs no such gap;
+        // perspective needs it for precision.
+        let gap = if self.is_perspective() { self.scene_radius * 0.02 } else { 0.0 };
+        let znear = (d - self.scene_radius).max(gap).max(1e-4);
         let mut zfar = (d + self.scene_radius * 3.0).max(znear) + 1e-3;
         if let Some([min, max]) = self.depth_bounds {
             let axis = self.orientation * Vec3::Z;

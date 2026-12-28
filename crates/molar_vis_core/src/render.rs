@@ -16,6 +16,7 @@ pub(crate) fn test_gpu() -> RenderState { appearance_tests::gpu() }
 mod background;
 pub(crate) mod bond_profile;
 mod camera_uniform;
+mod chunks;
 mod cylinder;
 mod envelope;
 mod emitters;
@@ -607,6 +608,22 @@ pub(crate) fn unpremultiply(img: &mut image::RgbaImage) {
 struct DrawBuffer {
     buffer: wgpu::Buffer,
     count: u32,
+    /// Spatial groups of a large instance buffer; empty for a buffer drawn whole.
+    chunks: Vec<chunks::Chunk>,
+}
+
+impl DrawBuffer {
+    /// Draw the impostors that `view` can see. `None` draws everything.
+    fn draw_impostors(&self, pass: &mut wgpu::RenderPass, pipeline: &wgpu::RenderPipeline, view: Option<&chunks::View>) {
+        pass.set_pipeline(pipeline);
+        pass.set_vertex_buffer(0, self.buffer.slice(..));
+        match view.filter(|_| !self.chunks.is_empty()) {
+            Some(view) => for range in chunks::visible(&self.chunks, view) {
+                pass.draw(0..4, range);
+            },
+            None => pass.draw(0..4, 0..self.count),
+        }
+    }
 }
 
 /// An indexed triangle mesh (vertex + u32 index buffer).
@@ -644,16 +661,20 @@ pub struct RepGpu {
 
 impl RepGpu {
     fn draw_primitives(&self, pass: &mut wgpu::RenderPass, points: &wgpu::RenderPipeline,
-        spheres: &wgpu::RenderPipeline, cylinders: &wgpu::RenderPipeline, lines: &wgpu::RenderPipeline) {
-        for (buffer, pipeline, vertices_per_instance) in [
-            (&self.points, points, 1), (&self.spheres, spheres, 1),
-            (&self.cylinders, cylinders, 1), (&self.lines, lines, 2),
-        ] {
-            if let Some(b) = buffer {
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, b.buffer.slice(..));
-                pass.draw(0..4, 0..b.count / vertices_per_instance);
-            }
+        spheres: &wgpu::RenderPipeline, cylinders: &wgpu::RenderPipeline, lines: &wgpu::RenderPipeline,
+        camera: &CameraUniform) {
+        let view = chunks::View::new(camera);
+        if let Some(b) = &self.points {
+            pass.set_pipeline(points);
+            pass.set_vertex_buffer(0, b.buffer.slice(..));
+            pass.draw(0..4, 0..b.count);
+        }
+        if let Some(b) = &self.spheres { b.draw_impostors(pass, spheres, Some(&view)); }
+        if let Some(b) = &self.cylinders { b.draw_impostors(pass, cylinders, Some(&view)); }
+        if let Some(b) = &self.lines {
+            pass.set_pipeline(lines);
+            pass.set_vertex_buffer(0, b.buffer.slice(..));
+            pass.draw(0..4, 0..b.count / 2);
         }
     }
 
@@ -703,7 +724,27 @@ fn upload_buf<T: bytemuck::Pod>(
     Some(DrawBuffer {
         buffer,
         count: data.len() as u32,
+        chunks: Vec::new(),
     })
+}
+
+/// Upload impostors, in spatial groups if there are many. The transparent envelope
+/// refers to instances by their original index, so its buffers keep that order.
+fn update_impostors<T: chunks::Instance>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    slot: &mut Option<DrawBuffer>,
+    data: &[T],
+    label: &str,
+    grouped: bool,
+) {
+    match grouped.then(|| chunks::group(data)).flatten() {
+        Some((sorted, chunks)) => {
+            update_buf(device, queue, slot, &sorted, label);
+            if let Some(b) = slot { b.chunks = chunks; }
+        }
+        None => update_buf(device, queue, slot, data, label),
+    }
 }
 
 /// Incrementally update an instance/vertex buffer for a coordinates-only change.
@@ -726,13 +767,10 @@ fn update_buf<T: bytemuck::Pod>(
             }
             queue.write_buffer(&b.buffer, 0, bytemuck::cast_slice(data));
             b.count = data.len() as u32;
+            b.chunks.clear();
         }
         _ => *slot = upload_buf(device, data, label),
     }
-}
-
-fn upload_mesh(device: &wgpu::Device, mesh: &crate::geometry::MeshData) -> Option<MeshBuffers> {
-    upload_indexed(device, &mesh.vertices, &mesh.indices, "mesh")
 }
 
 fn upload_indexed<T: bytemuck::Pod>(
@@ -940,6 +978,11 @@ pub struct SceneRenderer {
     /// `None` when the device can't support the SSAO pass (WebGL2 — sampling the
     /// depth texture isn't reliable there); the pass is then skipped.
     lighting_pipeline: Option<wgpu::RenderPipeline>,
+    /// Exists whenever `lighting_pipeline` does.
+    occlusion: Option<ssao::Occlusion>,
+    /// Calculate AO and shadows once for each window pixel instead of each supersampled
+    /// one. Off for exported images.
+    fast_occlusion: bool,
     depth_outline: Option<surface_effects::DepthOutline>,
     mask_pipelines: Option<surface_effects::RasterMask>,
     overlay: Option<surface_effects::Overlay>,
@@ -1251,6 +1294,7 @@ impl SceneRenderer {
         // sample the depth texture the SSAO pass needs).
         let lighting_pipeline =
             oit_enabled.then(|| ssao::build_pipeline(device, color_format, &ssao_bgl));
+        let occlusion = oit_enabled.then(|| ssao::Occlusion::new(device, &ssao_bgl));
 
         #[cfg(not(target_arch = "wasm32"))]
         let pick_pipeline =
@@ -1379,6 +1423,8 @@ impl SceneRenderer {
             ssao_bgl,
             ssao_buf,
             lighting_pipeline,
+            occlusion,
+            fast_occlusion: std::env::var_os("MOLAR_VIS_FULL_OCCLUSION").is_none(),
             depth_outline: None,
             mask_pipelines: None,
             overlay: None,
@@ -1637,19 +1683,9 @@ impl SceneRenderer {
 
     /// Build GPU buffers for one representation's geometry.
     pub fn upload(&self, rs: &RenderState, geom: &GeometryData) -> RepGpu {
-        let _timing = crate::performance::span("geometry-upload");
-        let device = &rs.device;
-        RepGpu {
-            emitters: Default::default(),
-            bounds: shadow::Bounds::of(geom),
-            spheres: upload_buf(device, &geom.spheres, "spheres"),
-            cylinders: upload_buf(device, &geom.cylinders, "cylinders"),
-            lines: upload_buf(device, &geom.lines, "lines"),
-            points: upload_buf(device, &geom.points, "points"),
-            mesh: upload_mesh(device, &geom.mesh),
-            envelope: self.envelope_bgl.as_ref().filter(|_| envelope::needed(geom) && envelope::fits(device, geom))
-                .map(|layout| envelope::Gpu::new(device, layout, geom)),
-        }
+        let mut gpu = RepGpu::default();
+        self.update(rs, &mut gpu, geom);
+        gpu
     }
 
     /// Reuse pick buffers on coordinate changes and shrinking selections.
@@ -1667,12 +1703,13 @@ impl SceneRenderer {
         gpu.emitters.take();
         gpu.bounds = shadow::Bounds::of(geom);
         let (device, queue) = (&rs.device, &rs.queue);
-        update_buf(device, queue, &mut gpu.spheres, &geom.spheres, "spheres");
-        update_buf(device, queue, &mut gpu.cylinders, &geom.cylinders, "cylinders");
+        let envelope = envelope::needed(geom);
+        update_impostors(device, queue, &mut gpu.spheres, &geom.spheres, "spheres", !envelope);
+        update_impostors(device, queue, &mut gpu.cylinders, &geom.cylinders, "cylinders", !envelope);
         update_buf(device, queue, &mut gpu.lines, &geom.lines, "lines");
         update_buf(device, queue, &mut gpu.points, &geom.points, "points");
         update_indexed(device, queue, &mut gpu.mesh, &geom.mesh.vertices, &geom.mesh.indices, "mesh");
-        if let Some(layout) = self.envelope_bgl.as_ref().filter(|_| envelope::needed(geom) && envelope::fits(device, geom)) {
+        if let Some(layout) = self.envelope_bgl.as_ref().filter(|_| envelope && envelope::fits(device, geom)) {
             match &mut gpu.envelope {
                 Some(envelope) => envelope.update(device, queue, layout, geom),
                 None => gpu.envelope = Some(envelope::Gpu::new(device, layout, geom)),
@@ -1949,7 +1986,7 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.draw_shadow_casters(&mut pass, scene, shadow_light_idx, &shadow_images);
+            self.draw_shadow_casters(&mut pass, scene, shadow_light_idx, &shadow_images, &cameras);
         }
 
         // Pass 1 — opaque geometry into the color + depth targets.
@@ -2001,17 +2038,19 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.bg_bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
-            self.draw_reps(&mut pass, scene, false, opaque_pipeline, &images);
+            self.draw_reps(&mut pass, scene, false, opaque_pipeline, &images, &cameras);
             // No-OIT fallback (WebGL2): draw transparent reps here too, with the
             // opaque pipeline (alpha blend, depth-write on) — order-dependent, but it
             // renders. With OIT they go to the dedicated pass below instead.
             if has_transparent && !self.oit_enabled {
-                self.draw_reps(&mut pass, scene, true, opaque_pipeline, &images);
+                self.draw_reps(&mut pass, scene, true, opaque_pipeline, &images, &cameras);
             }
         }
 
         // Pass 1.5 — Deferred AO, cast shadows and fog coverage.
-        if let Some(pipeline) = self.lighting_pipeline.as_ref().filter(|_| effects) {
+        let scale = (render_size[1] as f32 / size_px[1].max(1) as f32).round().max(1.0) as u32;
+        if let (Some(pipeline), Some(occlusion)) = (self.lighting_pipeline.as_ref().filter(|_| effects), &mut self.occlusion) {
+            let occlusion_step = if self.fast_occlusion && (ao[2] > 0.0 || shadow_on) { scale } else { 1 };
             let su = SsaoUniform::new(
                 proj,
                 perspective,
@@ -2022,10 +2061,15 @@ impl SceneRenderer {
                 shadow_filter,
                 cue,
                 fade,
+                occlusion_step,
                 lighting,
                 fog,
             );
             rs.queue.write_buffer(&self.ssao_buf, 0, bytemuck::bytes_of(&su));
+            if occlusion_step > 1 {
+                occlusion.draw(&rs.device, &mut encoder, &self.ssao_bind_group, render_size, occlusion_step,
+                    gpu_timing.as_mut().and_then(|f| f.render("occlusion-pass")));
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ssao-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2044,6 +2088,7 @@ impl SceneRenderer {
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.ssao_bind_group, &[]);
+            pass.set_bind_group(1, &occlusion.binding, &[]);
             pass.draw(0..3, 0..1);
         }
 
@@ -2086,7 +2131,7 @@ impl SceneRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                self.draw_reps(&mut pass, scene, true, 1, &images);
+                self.draw_reps(&mut pass, scene, true, 1, &images, &cameras);
             }
 
             // Pass 3 — resolve the OIT targets over the opaque color.
@@ -2113,9 +2158,8 @@ impl SceneRenderer {
             }
         }
 
-        let scale = (render_size[1] as f32 / size_px[1].max(1) as f32).round().max(1.0) as u32;
         if let Some(draws) = mask_draws {
-            self.surface_effects(rs, &mut encoder, &draws, scale, fx, background.is_transparent());
+            self.surface_effects(rs, &mut encoder, &draws, &cameras, scale, fx, background.is_transparent());
         } else {
             self.overlay = None;
             if self.oit_enabled && fx.depth_outline != 0 {
@@ -2159,7 +2203,7 @@ impl SceneRenderer {
         }
 
         if capture_label_masks {
-            self.encode_label_masks(rs, &mut encoder, scene, &images);
+            self.encode_label_masks(rs, &mut encoder, scene, &images, &cameras);
         }
 
         // Pass 5 — hover detail lens: the faded CPK ball-and-stick of atoms near the
@@ -2280,6 +2324,7 @@ impl SceneRenderer {
         if let Some(m) = masks.as_deref_mut() {
             std::mem::swap(&mut self.label_masks, m);
         }
+        let fast = std::mem::replace(&mut self.fast_occlusion, false);
         self.render_core(
             rs,
             [out_w, out_h],
@@ -2291,6 +2336,7 @@ impl SceneRenderer {
             scene,
             masks.is_some(),
         );
+        self.fast_occlusion = fast;
 
         if let Some(m) = masks {
             std::mem::swap(&mut self.label_masks, m);
@@ -2699,7 +2745,7 @@ impl SceneRenderer {
     /// Depth-only impostors keep analytic depth; closed meshes use smooth-normal exit
     /// faces to avoid self-shadow acne. Lines and the box wireframe don't cast
     /// (too thin to read as shadows). Transparent reps are skipped.
-    fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass, scene: &Scene, light_idx: u32, images: &[Vec<Vec<u32>>]) {
+    fn draw_shadow_casters(&self, pass: &mut wgpu::RenderPass, scene: &Scene, light_idx: u32, images: &[Vec<Vec<u32>>], cameras: &[CameraUniform]) {
         let off = light_idx * CAMERA_STRIDE as u32;
         self.bind_envelope(pass, None);
         for (mi, mol) in scene.molecules.iter().enumerate() {
@@ -2722,15 +2768,12 @@ impl SceneRenderer {
                 }
                 for &id in &images[mi][ri] {
                     pass.set_bind_group(0, &self.camera_bind_group, &[id * CAMERA_STRIDE as u32]);
+                    let view = chunks::View::new(&cameras[id as usize]);
                     if let Some(s) = &rep.gpu.spheres {
-                        pass.set_pipeline(&self.sphere_shadow_pipeline);
-                        pass.set_vertex_buffer(0, s.buffer.slice(..));
-                        pass.draw(0..4, 0..s.count);
+                        s.draw_impostors(pass, &self.sphere_shadow_pipeline, Some(&view));
                     }
                     if let Some(c) = &rep.gpu.cylinders {
-                        pass.set_pipeline(&self.cylinder_shadow_pipeline);
-                        pass.set_vertex_buffer(0, c.buffer.slice(..));
-                        pass.draw(0..4, 0..c.count);
+                        c.draw_impostors(pass, &self.cylinder_shadow_pipeline, Some(&view));
                     }
                     if let Some(m) = &rep.gpu.mesh {
                         pass.set_pipeline(&self.mesh_shadow_pipeline);
@@ -2836,6 +2879,7 @@ impl SceneRenderer {
         transparent: bool,
         pipeline_idx: usize,
         images: &[Vec<Vec<u32>>],
+        cameras: &[CameraUniform],
     ) {
         let i = pipeline_idx;
         let stride = CAMERA_STRIDE as u32;
@@ -2849,12 +2893,18 @@ impl SceneRenderer {
                 let draw_base = rep.material.is_transparent() == transparent;
                 let draw_mesh = (rep.material.is_transparent() || path) == transparent;
                 if !rep.visible || (!draw_base && !draw_mesh) { continue; }
-                for &cam in &images[mi][j] {
+                let mut order = images[mi][j].clone();
+                // The nearest periodic copies hide the others, as the cells do within one copy.
+                if let (false, Some(b)) = (transparent, &rep.gpu.bounds) {
+                    let nearness = |&cam: &u32| chunks::View::new(&cameras[cam as usize]).nearness(b);
+                    order.sort_by(|a, b| nearness(b).total_cmp(&nearness(a)));
+                }
+                for cam in order {
                     pass.set_bind_group(0, &self.camera_bind_group, &[cam * stride]);
                     self.bind_envelope(pass, rep.gpu.envelope.as_ref());
                     if draw_base {
                         rep.gpu.draw_primitives(pass, &self.point_pipeline[i], &self.sphere_pipeline[i],
-                            &self.cylinder_pipeline[i], &self.line_pipeline[i]);
+                            &self.cylinder_pipeline[i], &self.line_pipeline[i], &cameras[cam as usize]);
                     }
                     if draw_mesh {
                         rep.gpu.draw_mesh(pass, if path { &self.path_mesh_pipeline[i] } else { &self.mesh_pipeline[i] });
