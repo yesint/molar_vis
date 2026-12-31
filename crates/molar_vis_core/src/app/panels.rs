@@ -628,18 +628,19 @@ impl App {
                         });
                     });
                 });
-                // Trajectory playback controls, shown once >1 frame is loaded.
-                if mol.trajectory.has_playback() {
-                    ui.indent(egui::Id::new(("traj", i)), |ui| {
-                        if draw_traj_bar(ui, &mut mol.trajectory) {
-                            mol.apply_current_frame();
-                            view_dirty = true;
-                        }
-                    });
-                } else if self.scene.loaders.contains_key(&mol.id) {
-                    ui.indent(egui::Id::new(("traj", i)), |ui| {
-                        ui.weak(format!("loading… {} frames", mol.trajectory.n_frames()));
-                    });
+                if mol.visible {
+                    if mol.trajectory.has_playback() {
+                        ui.indent(egui::Id::new(("traj", i)), |ui| {
+                            if draw_traj_bar(ui, &mut mol.trajectory) {
+                                mol.apply_current_frame();
+                                view_dirty = true;
+                            }
+                        });
+                    } else if self.scene.loaders.contains_key(&mol.id) {
+                        ui.indent(egui::Id::new(("traj", i)), |ui| {
+                            ui.weak(format!("loading… {} frames", mol.trajectory.n_frames()));
+                        });
+                    }
                 }
                 open = mol.reps_open;
             }

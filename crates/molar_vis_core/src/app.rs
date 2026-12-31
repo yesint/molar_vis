@@ -1578,21 +1578,12 @@ impl eframe::App for App {
             self.apply_pending_history();
         }
 
-        // Advance playback for any playing molecule (time-based, so the fps knob
-        // is honored regardless of the render rate). `tick` is a no-op unless
-        // playing, and stops itself at the ends in play-once mode.
+        // Use elapsed time so playback speed is independent of the render rate.
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
         let mut animating = false;
-        let mut frame_advanced = false;
         for mol in &mut self.scene.molecules {
-            if mol.trajectory.tick(dt) {
-                mol.apply_current_frame();
-                frame_advanced = true;
-            }
+            self.view_dirty |= mol.tick_playback(dt);
             animating |= mol.trajectory.playing;
-        }
-        if frame_advanced {
-            self.view_dirty = true;
         }
         // Keep repainting while animating or loading; otherwise idle = 0 GPU.
         if animating || !self.scene.loaders.is_empty() {

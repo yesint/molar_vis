@@ -983,6 +983,19 @@ impl Molecule {
         self.trajectory.frames.push(frame);
     }
 
+    /// Advance autoplay and report a frame change. Hiding a molecule pauses it
+    /// at its current frame, regardless of how its visibility changed.
+    pub(crate) fn tick_playback(&mut self, dt: f64) -> bool {
+        if !self.visible && self.trajectory.playing {
+            self.trajectory.set_playing(false);
+        }
+        let advanced = self.trajectory.tick(dt);
+        if advanced {
+            self.apply_current_frame();
+        }
+        advanced
+    }
+
     /// Mark representations dirty for the current trajectory frame. The frame's
     /// coordinates are read **by reference** at rebuild time (`bind_with_state`),
     /// so the per-frame state is NOT copied into the `System` — except for
@@ -2127,6 +2140,33 @@ mod tests {
         let mut recs = crate::data::load_records(&fixture(name), &BondParams::default())
             .expect("load records");
         Molecule::new(MolId(0), recs.remove(0), &RepDefaults::default())
+    }
+
+    #[test]
+    fn hiding_a_molecule_pauses_only_its_trajectory() {
+        let mut hidden = load_first_record("pbc_pair.pdb");
+        let mut visible = load_first_record("pbc_pair.pdb");
+        for mol in [&mut hidden, &mut visible] {
+            mol.seed_frame0();
+            mol.push_frame(mol.data.state().clone());
+            mol.trajectory.set_current(1);
+            mol.trajectory.speed_fps = 10.0;
+            mol.trajectory.set_playing(true);
+        }
+
+        hidden.visible = false;
+        assert!(!hidden.tick_playback(0.1));
+        assert!(!hidden.trajectory.playing);
+        assert_eq!(hidden.trajectory.current, 1);
+        assert!(visible.tick_playback(0.1));
+        assert!(visible.trajectory.playing);
+        assert_eq!(visible.trajectory.current, 0);
+
+        hidden.visible = true;
+        assert!(!hidden.tick_playback(0.1));
+        assert_eq!(hidden.trajectory.current, 1);
+        hidden.trajectory.set_playing(true);
+        assert!(hidden.tick_playback(0.1));
     }
 
     fn surface_material_fixture(color: ColorMethod, quality: u32) -> (Molecule, Representation) {
