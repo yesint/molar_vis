@@ -5,12 +5,13 @@
 
 use std::ffi::OsString;
 
-use molar_vis_core::{parse_launch_args, run};
+use molar_vis_core::{parse_launch_args, run, run_agent};
 
 const USAGE: &str = "\
 molar_vis — a modern molecular viewer
 
 USAGE:
+    molar_vis --agent [ordinary launch arguments]    JSON lines on stdin/stdout (docs/AGENT.md)
     molar_vis SESSION.mvs
     molar_vis [FILES...] [-m FILES...] ...
     molar_vis -r RECEPTOR_FILES... -l LIGAND_FILES...
@@ -39,7 +40,7 @@ Anything molar can read works (pdb/ent/gro/xyz/tpr + xtc/trr/dcd trajectories)."
 fn main() {
     env_logger::init();
 
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if args
         .iter()
         .take_while(|a| a.as_os_str() != "--")
@@ -49,6 +50,12 @@ fn main() {
         return;
     }
 
+    let start = if args.first().is_some_and(|a| a == "--agent") {
+        args.remove(0);
+        run_agent
+    } else {
+        run
+    };
     let launch = match parse_launch_args(args) {
         Ok(launch) => launch,
         Err(err) => {
@@ -57,7 +64,7 @@ fn main() {
         }
     };
 
-    if let Err(err) = run(launch) {
+    if let Err(err) = start(launch) {
         eprintln!("molar_vis failed: {}", molar_vis_core::error_chain(&err));
         std::process::exit(1);
     }

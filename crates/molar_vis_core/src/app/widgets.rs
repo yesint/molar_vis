@@ -12,12 +12,38 @@ pub(super) fn px_to_ndc(px: egui::Pos2, rect: egui::Rect) -> glam::Vec2 {
 }
 
 
+/// Expose a custom control to accessibility clients. A binding names the
+/// equivalent agent command listed in agent/commands.json.
+pub(super) fn control_info(response: &egui::Response, label: &str, value: Option<&str>, binding: Option<&str>) {
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        if node.role() == egui::accesskit::Role::Unknown {
+            node.set_role(egui::accesskit::Role::Button);
+        }
+        node.set_label(label);
+        if let Some(value) = value { node.set_value(value); }
+        if let Some(op) = binding { node.set_author_id(op); }
+    });
+}
+
+/// Menu buttons share the control click action. Read the popup state after
+/// egui has handled the click so the next inspection sees the new state.
+pub(super) fn menu_info(response: &egui::Response, label: Option<&str>) {
+    let open = egui::Popup::is_id_open(&response.ctx, egui::Popup::default_response_id(response));
+    response.ctx.accesskit_node_builder(response.id, |node| {
+        if let Some(label) = label { node.set_label(label); }
+        node.set_author_id("control");
+        node.set_expanded(open);
+    });
+}
+
 /// A compact icon button: frameless at rest, with a background highlight on
 /// hover, plus a tooltip. Implemented via `selectable_label` (always unselected)
 /// because the theme overrides text color, so a frameless `Button` would show no
 /// hover feedback, whereas `selectable_label` highlights its background.
 pub(super) fn icon_button(ui: &mut egui::Ui, glyph: &str, hover: &str) -> egui::Response {
-    ui.selectable_label(false, glyph).on_hover_text(hover)
+    let response = ui.selectable_label(false, glyph).on_hover_text(hover);
+    control_info(&response, hover, None, None);
+    response
 }
 
 /// An undo/redo menu item with its action and shortcut on top and a smaller
@@ -46,6 +72,7 @@ pub(super) fn history_menu_item(
             + description.as_ref().map_or(0.0, |text| text.size().y + 3.0))
             .max(ui.spacing().interact_size.y);
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+        control_info(&response, action, description.as_ref().map(|g| g.text()), None);
         let visuals = ui.style().interact(&response);
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
@@ -253,6 +280,7 @@ pub(super) fn index_badge_label(ui: &mut egui::Ui, label: &str, visible: bool) -
     // Allocate before styling: egui's Button frame margins vary with hover strokes.
     let size = egui::vec2(galley.size().x + 2.0 * ui.spacing().button_padding.x, height);
     let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    control_info(&response, label, Some(if visible { "visible" } else { "hidden" }), Some("show"));
     let visuals = ui.style().interact_selectable(&response, visible);
     ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
     ui.painter().rect_stroke(
@@ -281,6 +309,7 @@ pub(super) fn molecule_expander(ui: &mut egui::Ui, open: bool) -> egui::Response
     let galley = egui::WidgetText::from(caret)
         .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(height), egui::Sense::click());
+    control_info(&response, "Expand row", Some(if open { "open" } else { "closed" }), None);
     let visuals = ui.style().interact(&response);
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, visuals.corner_radius, visuals.weak_bg_fill);
@@ -500,6 +529,12 @@ pub(super) fn tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, t
             let resp = ui
                 .add(egui::Label::new(txt).sense(egui::Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            resp.ctx.accesskit_node_builder(resp.id, |node| {
+                node.set_role(egui::accesskit::Role::Tab);
+                node.set_label(label);
+                node.set_selected(selected);
+                node.set_author_id("control");
+            });
             if resp.clicked() && !selected {
                 *current = tab;
                 changed = true;

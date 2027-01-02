@@ -77,7 +77,7 @@ fn parse_solid_rgb(s: &str) -> Option<[u8; 4]> {
         return None;
     }
     let hex = s.strip_prefix('#').or_else(|| s.strip_prefix("0x"))?;
-    if hex.len() == 6 {
+    if hex.len() == 6 && hex.is_ascii() {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
         let b = u8::from_str_radix(&hex[4..6], 16).ok()?;

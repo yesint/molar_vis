@@ -12,6 +12,7 @@ pub(crate) use native::NativeStartup;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::Context;
+    use crate::app::agent::Agent;
     use crate::{app::App, launch::AppLaunch, render::SceneRenderer, settings::Settings};
     use eframe::egui;
     use std::{
@@ -36,12 +37,14 @@ mod native {
         app: Option<App>,
         error: Option<String>,
         capture: crate::app::RtState,
+        agent: Option<Agent>,
     }
 
     impl NativeStartup {
         pub(crate) fn new(
             cc: &eframe::CreationContext<'_>,
             launch: AppLaunch,
+            agent: bool,
         ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
             let started = Instant::now();
             let settings = App::startup_settings(&cc.egui_ctx);
@@ -80,6 +83,7 @@ mod native {
                 app: None,
                 error: None,
                 capture: Default::default(),
+                agent: agent.then(|| Agent::start(cc.egui_ctx.clone())).transpose()?,
             })
         }
 
@@ -103,7 +107,12 @@ mod native {
             };
             let pending = self.pending.take().unwrap();
             match App::from_renderer(&pending.context, pending.launch, pending.settings, renderer) {
-                Ok(app) => self.app = Some(app),
+                Ok(app) => {
+                    if self.agent.is_some() {
+                        pending.context.egui_ctx.request_repaint();
+                    }
+                    self.app = Some(app);
+                }
                 Err(error) => {
                     let error = crate::errors::error_chain(error.as_ref());
                     eprintln!("molar_vis failed to start: {error}");
@@ -133,6 +142,12 @@ mod native {
     }
 
     impl eframe::App for NativeStartup {
+        fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+            if let Some(agent) = &mut self.agent {
+                agent.poll(ctx, input, self.app.as_mut(), self.error.as_deref());
+            }
+        }
+
         fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
             self.poll();
             if let Some(app) = &mut self.app {
@@ -204,6 +219,7 @@ mod native {
                 app: None,
                 error: None,
                 capture: Default::default(),
+                agent: None,
             };
             startup.poll();
             assert!(startup.pending.is_some());

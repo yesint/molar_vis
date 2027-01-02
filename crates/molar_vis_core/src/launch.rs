@@ -233,13 +233,24 @@ pub fn early_z_wgpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
 /// Native-only: the web build uses `eframe::WebRunner` from a wasm entry point.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run(launch: AppLaunch) -> eframe::Result<()> {
+    run_native(launch, false)
+}
+
+/// Open an ordinary interactive window with a private JSON-lines control channel.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_agent(launch: AppLaunch) -> eframe::Result<()> {
+    run_native(launch, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_native(launch: AppLaunch, agent: bool) -> eframe::Result<()> {
     // `MOLAR_VIS_DEBUG_HIDDEN=1` creates the window **invisible** so headless
     // verification runs (e.g. `MOLAR_VIS_DEBUG_SAVE_IMAGE`, which renders offscreen
     // during `App::new`) never pop a window onto the user's desktop. Pair with
     // `MOLAR_VIS_DEBUG_EXIT=1` (see `App::new`) to quit right after the offscreen work,
     // before the event loop ever presents a frame.
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("molar_vis")
+        .with_title(if agent { "molar_vis [agent]" } else { "molar_vis" })
         .with_inner_size([1200.0, 800.0]);
     if std::env::var_os("MOLAR_VIS_DEBUG_HIDDEN").is_some() {
         viewport = viewport.with_visible(false);
@@ -256,10 +267,10 @@ pub fn run(launch: AppLaunch) -> eframe::Result<()> {
         native_options,
         Box::new(move |cc| {
             // File/render verification hooks require synchronous initialization.
-            if std::env::var_os("MOLAR_VIS_DEBUG_EXIT").is_some() {
+            if !agent && std::env::var_os("MOLAR_VIS_DEBUG_EXIT").is_some() {
                 Ok(Box::new(App::new(cc, launch)?) as Box<dyn eframe::App>)
             } else {
-                Ok(Box::new(crate::app::startup::NativeStartup::new(cc, launch)?)
+                Ok(Box::new(crate::app::startup::NativeStartup::new(cc, launch, agent)?)
                     as Box<dyn eframe::App>)
             }
         }),

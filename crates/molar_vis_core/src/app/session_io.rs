@@ -291,6 +291,11 @@ impl App {
     /// restored — the user is warned.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn save_session_to(&mut self, path: &std::path::Path) {
+        let _ = self.write_session(path);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn write_session(&mut self, path: &std::path::Path) -> Result<(), String> {
         // Where the `*.edited.*` copies go: next to the session (falls back to the
         // original's own directory if the session has no parent).
         let session_dir = path.parent().map(|p| p.to_path_buf());
@@ -407,10 +412,12 @@ impl App {
                     ));
                 }
                 self.status = msg;
+                Ok(())
             }
             Err(e) => {
                 log::error!("save session: {e}");
                 self.status = format!("Save failed: {e}");
+                Err(e)
             }
         }
     }

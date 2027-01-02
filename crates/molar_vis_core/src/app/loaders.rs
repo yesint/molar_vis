@@ -595,10 +595,21 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn debug_start_async_trajectory(&mut self, path: PathBuf) {
         let Some(mol) = self.scene.molecules.first() else { return };
-        let mut dialog = LoadDialog::new(mol.id);
-        dialog.path = Some(path);
-        dialog.mode = LoadMode::Async;
-        if let Err(error) = self.start_load(&dialog) { self.status = error; }
+        if let Err(error) = self.stream_trajectory(mol.id, path, LoadOptions::default()) {
+            self.status = error;
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn stream_trajectory(&mut self, mol_id: MolId, path: PathBuf, opts: LoadOptions) -> Result<(), String> {
+        if self.scene.loaders.contains_key(&mol_id) {
+            return Err("a trajectory is already loading for this molecule".into());
+        }
+        self.start_load(&LoadDialog {
+            mol_id, path: Some(path), from: opts.from, stride: opts.stride,
+            to_text: opts.to.map(|i| i.to_string()).unwrap_or_default(),
+            mode: LoadMode::Async,
+        })
     }
 
     fn fail_async_load(&mut self, id: MolId, error: String) {

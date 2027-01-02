@@ -38,6 +38,8 @@ use egui_phosphor::regular as icon;
 // `pub(crate)`: the ray tracer gathers interaction dashes through `build::build_interactions`
 // too, so the trace shows the same contact lines the raster does.
 mod align_dialog;
+#[cfg(not(target_arch = "wasm32"))]
+mod agent;
 mod ligand;
 pub use ligand::MoleculeEvent;
 mod animation;
@@ -398,7 +400,7 @@ struct SettingsDialog {
     save_error: Option<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum ViewPage {
     #[default]
     Camera,

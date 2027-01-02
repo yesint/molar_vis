@@ -69,6 +69,7 @@ fn editor_width(ui: &Ui) -> f32 {
 fn step_button(ui: &mut Ui, width: f32, enabled: bool, increase: bool) -> bool {
     let size = egui::vec2(width, ui.spacing().interact_size.y);
     let response = ui.add_enabled(enabled, egui::Button::new("").min_size(size));
+    super::control_info(&response, if increase { "Increase" } else { "Decrease" }, None, None);
     let ink = ui.style().interact(&response).text_color();
     let ink = if enabled {
         ink
@@ -243,7 +244,9 @@ impl SliderRows {
         label: &str,
         slider: ValueSlider<'_, T>,
     ) -> Response {
-        self.control(ui, label, |ui, width| ui.add(slider.width(width)))
+        let response = self.control(ui, label, |ui, width| ui.add(slider.width(width)));
+        super::control_info(&response, label, None, None);
+        response
     }
 
     /// Show help on both the label and the track. The step buttons keep their own tips.

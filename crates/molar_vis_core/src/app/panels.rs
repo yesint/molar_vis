@@ -63,7 +63,7 @@ impl App {
             return false;
         }
         let mut view_dirty = false;
-        egui::Panel::left("controls_panel")
+        let panel = egui::Panel::left("controls_panel")
             .resizable(true)
             .default_size(300.0)
             .size_range(egui::Rangef::new(220.0, 640.0))
@@ -103,7 +103,34 @@ impl App {
                     self.scene.reveal = None;
                 }
             });
+        // egui gives the panel's drag handle its own accessibility node.
+        let resize = egui::Id::new("controls_panel").with("__resize");
+        ui.ctx().accesskit_node_builder(resize, |node| {
+            node.set_role(egui::accesskit::Role::Splitter);
+            node.set_label("Side panel width");
+            node.set_numeric_value(panel.response.rect.width().into());
+            node.set_author_id("input");
+        });
         view_dirty
+    }
+
+    /// Suspend a drawing gesture while picking, then apply the picked scope on return.
+    pub(super) fn on_pick_mode_changed(&mut self) {
+        if self.pick_mode == PickMode::Off {
+            self.confirm_draw_reselect();
+        } else if let Some(d) = self.draw.as_mut() {
+            d.drag = draw::DrawDrag::Idle;
+            d.dihedral.drag = None;
+        }
+    }
+
+    pub(super) fn set_view_popup(&mut self, open: bool) {
+        if open {
+            self.open_settings(SettingsPage::View);
+            if let Some(d) = &mut self.settings_dialog { d.popup = true; }
+        } else if self.settings_dialog.as_ref().is_some_and(|d| d.popup) {
+            self.settings_dialog = None;
+        }
     }
 
     /// Top toolbar over the viewport (a real panel *above* the 3D image, not a
@@ -127,10 +154,9 @@ impl App {
                     ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
 
                     if self.side_panel_collapsed {
-                        if overlay_button(ui, icon::CARET_DOUBLE_RIGHT, false)
-                            .on_hover_text("Restore side panel")
-                            .clicked()
-                        {
+                        let panel = overlay_button(ui, icon::CARET_DOUBLE_RIGHT, false).on_hover_text("Restore side panel");
+                        control_info(&panel, "Restore side panel", Some("hidden"), Some("panel"));
+                        if panel.clicked() {
                             self.side_panel_collapsed = false;
                             ui.ctx().request_repaint();
                         }
@@ -142,6 +168,7 @@ impl App {
                     let pick_label = format!("{}  {}", self.pick_mode.label(), icon::CARET_DOWN);
                     let resp =
                         overlay_button(ui, &pick_label, false).on_hover_text("Selection mode");
+                    control_info(&resp, "Selection mode", Some(self.pick_mode.label()), Some("pick"));
                     let mut pick_changed = false;
                     egui::Popup::menu(&resp).show(|ui| {
                         for m in [PickMode::Off, PickMode::Info, PickMode::Click, PickMode::Lasso] {
@@ -150,22 +177,7 @@ impl App {
                             }
                         }
                     });
-                    // Choosing a pick mode **suspends** an active Draw session rather than
-                    // dropping it: picking then re-selects the draw scope, and the drawing
-                    // tool resumes once the pick mode is Off again. Just cancel any in-progress
-                    // draw gesture so the suspended session holds no stale rubber-band/twist.
-                    if pick_changed && self.pick_mode != PickMode::Off {
-                        if let Some(d) = self.draw.as_mut() {
-                            d.drag = draw::DrawDrag::Idle;
-                            d.dihedral.drag = None;
-                        }
-                    }
-                    // Turning the pick method back off while drawing = "done selecting":
-                    // confirm the freshly picked selection as Draw's new scope (no trip to the
-                    // panel's Accept button needed). Harmless when nothing was picked.
-                    if pick_changed && self.pick_mode == PickMode::Off {
-                        self.confirm_draw_reselect();
-                    }
+                    if pick_changed { self.on_pick_mode_changed(); }
                     // Scope dropdown (how a hit expands: Atoms / Residues / Bound H).
                     // Only relevant when picking is on, so hidden while pick mode is Off.
                     // `Bound H` is meaningless for single-atom click picking, so hidden in
@@ -187,6 +199,7 @@ impl App {
                             "Scope — how a hit expands:\n\
                              Atoms (exact) · Residues (whole) · Bound H (heavy + bonded H, lasso only)",
                         );
+                        control_info(&resp, "Scope", Some(self.selection_mode.label()), Some("pick"));
                         egui::Popup::menu(&resp).show(|ui| {
                             for &m in modes {
                                 ui.selectable_value(&mut self.selection_mode, m, m.label());
@@ -202,6 +215,7 @@ impl App {
                             "Pick the rotation centre (C): click an atom to rotate about it.\n\
                              Esc or a click on empty space cancels. Reset view restores the default.",
                         );
+                    control_info(&resp, "Pick rotation centre", Some(if self.center_pick { "on" } else { "off" }), Some("center_pick"));
                     if resp.clicked() {
                         self.center_pick = !self.center_pick;
                     }
@@ -213,17 +227,15 @@ impl App {
                     // `draw_modifier_hint_overlay` in `draw_viewport` — so it never
                     // resizes the view.)
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Keep the popup button's identity when the scope dropdown appears.
+                    let layout = egui::UiBuilder::new().id(egui::Id::new("view_settings_button"))
+                        .layout(egui::Layout::right_to_left(egui::Align::Center));
+                    ui.scope_builder(layout, |ui| {
                         let active = self.settings_dialog.as_ref().is_some_and(|d| d.popup);
                         let button = overlay_button(ui, icon::LIST, active)
                             .on_hover_text("View settings (camera, lighting, scene)");
-                        if button.clicked() {
-                            if active { self.settings_dialog = None; }
-                            else {
-                                self.open_settings(SettingsPage::View);
-                                if let Some(d) = &mut self.settings_dialog { d.popup = true; }
-                            }
-                        }
+                        control_info(&button, "View settings", Some(if active { "open" } else { "closed" }), Some("view_popup"));
+                        if button.clicked() { self.set_view_popup(!active); }
                         if let Some(d) = &mut self.settings_dialog {
                             if d.popup { d.anchor = button.rect; }
                         }
@@ -431,10 +443,9 @@ impl App {
                 egui::vec2(ui.available_width().max(collapse_width), collapse_height),
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    if overlay_button(ui, icon::CARET_DOUBLE_LEFT, false)
-                        .on_hover_text("Collapse side panel")
-                        .clicked()
-                    {
+                    let panel = overlay_button(ui, icon::CARET_DOUBLE_LEFT, false).on_hover_text("Collapse side panel");
+                    control_info(&panel, "Collapse side panel", Some("visible"), Some("panel"));
+                    if panel.clicked() {
                         self.side_panel_collapsed = true;
                         ui.ctx().request_repaint();
                     }
@@ -453,6 +464,7 @@ impl App {
             if std::env::var("MOLAR_VIS_DEBUG_MENU").as_deref() == Ok("edit") {
                 egui::Popup::open_id(ctx, popup_id(&menu_buttons[3]));
             }
+            for button in &menu_buttons { menu_info(button, None); }
             let any_open = menu_buttons
                 .iter()
                 .any(|r| egui::Popup::is_id_open(ctx, popup_id(r)));
@@ -526,10 +538,9 @@ impl App {
                         mol.visible = !mol.visible;
                         view_dirty = true;
                     }
-                    if molecule_expander(ui, mol.reps_open)
-                        .on_hover_text("Representations")
-                        .clicked()
-                    {
+                    let expand = molecule_expander(ui, mol.reps_open).on_hover_text("Representations");
+                    control_info(&expand, "Representations", None, Some("expand"));
+                    if expand.clicked() {
                         mol.reps_open = !mol.reps_open;
                     }
                     // Right-justified action group: load · add-rep · zoom · menu —
@@ -539,7 +550,7 @@ impl App {
                         compact_actions(ui);
                         // Per-molecule menu (replaces the lone delete button): save,
                         // periodic-box toggle, delete frames, delete molecule.
-                        ui.menu_button(icon::LIST, |ui| {
+                        let menu = ui.menu_button(icon::LIST, |ui| {
                             if ui.add_enabled(!mol.data.is_shared(), egui::Button::new(
                                 format!("{}  Edit (draw mode)", icon::PENCIL_SIMPLE),
                             )).on_hover_text("Edit atoms in all visible representations").clicked() {
@@ -593,23 +604,24 @@ impl App {
                         })
                         .response
                         .on_hover_text("Molecule menu");
-                        if icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "Zoom to molecule")
-                            .clicked()
-                        {
+                        menu_info(&menu, Some("Molecule menu"));
+                        let zoom = icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, "Zoom to molecule");
+                        control_info(&zoom, "Zoom to molecule", None, Some("view"));
+                        if zoom.clicked() {
                             focus = Some(mol.current_bbox());
                         }
-                        if ui
-                            .button(format!("{} rep", icon::PLUS))
-                            .on_hover_text("Add representation")
-                            .clicked()
-                        {
+                        let add = ui.button(format!("{} rep", icon::PLUS)).on_hover_text("Add representation");
+                        control_info(&add, "Add representation", None, Some("add_rep"));
+                        if add.clicked() {
                             mol.reps.push(Representation::from_defaults(&rep_defaults));
                             mol.selected_rep = Some(mol.reps.len() - 1);
                             mol.reps_open = true;
                             view_dirty = true;
                         }
                         // Load a trajectory into this molecule.
-                        if icon_button(ui, icon::FOLDER_OPEN, "Load trajectory").clicked() {
+                        let load = icon_button(ui, icon::FOLDER_OPEN, "Load trajectory");
+                        control_info(&load, "Load trajectory", None, Some("trajectory"));
+                        if load.clicked() {
                             open_load = Some(mol.id);
                         }
                         row_rest(ui, &spacing, |ui| {

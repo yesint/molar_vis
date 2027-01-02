@@ -135,6 +135,7 @@ pub(super) fn style_picker(ui: &mut egui::Ui, rep: &mut Representation, defaults
     let kind = rep.kind;
     let label_width = max_label_width(ui, RepKind::ALL.iter().map(|kind| kind.label()));
     let resp = picker_button(ui, kind.label(), label_width, |p, r| paint_style_icon(p, r, kind, color));
+    control_info(&resp, "Style", Some(kind.label()), Some("style"));
     if std::env::var("MOLAR_VIS_DEBUG_MENU").as_deref() == Ok("style") {
         egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&resp));
     }
@@ -394,6 +395,7 @@ pub(super) fn color_picker(ui: &mut egui::Ui, rep: &mut Representation) {
     let ink = ui.visuals().text_color();
     let label_width = max_label_width(ui, ColorMethod::ALL.iter().map(|method| method.label()));
     let resp = picker_button(ui, method.label(), label_width, |p, r| paint_color_icon(p, r, method, ink));
+    control_info(&resp, "Color", Some(method.label()), Some("color"));
 
     egui::Popup::menu(&resp).show(|ui| {
         // The built-in per-atom schemes: pick one and close.
@@ -696,16 +698,21 @@ pub(super) fn material_cell(ui: &mut egui::Ui, material: Material, selected: boo
 /// change updates cached surface appearance or rebuilds other geometry.
 pub(super) fn material_picker(ui: &mut egui::Ui, rep: &mut Representation, defaults: &RepDefaults) {
     let mut selected = rep.material;
-    if material_selector(ui, &mut selected, defaults) {
+    if material_selector_with_binding(ui, &mut selected, defaults, Some("material")) {
         rep.set_material(defaults.material_for(selected).with_effects_from(rep.material));
     }
 }
 
 pub(super) fn material_selector(ui: &mut egui::Ui, selected: &mut Material, defaults: &RepDefaults) -> bool {
+    material_selector_with_binding(ui, selected, defaults, None)
+}
+
+fn material_selector_with_binding(ui: &mut egui::Ui, selected: &mut Material, defaults: &RepDefaults, binding: Option<&str>) -> bool {
     let material = if matches!(*selected, Material::Custom { .. }) { *selected } else { defaults.material_for(*selected) };
     let mut changed = false;
     let label_width = max_label_width(ui, Material::ALL.iter().map(|material| material.label()));
     let resp = picker_button(ui, material.label(), label_width, |p, r| paint_material_icon(p, r, material));
+    control_info(&resp, "Material", Some(material.label()), binding);
 
     egui::Popup::menu(&resp).show(|ui| {
         egui::Grid::new("material_grid")

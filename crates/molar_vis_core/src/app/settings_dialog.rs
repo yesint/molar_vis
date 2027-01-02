@@ -214,7 +214,7 @@ fn gradient_editor(
     });
 }
 
-fn settings_page_colors(ui: &mut egui::Ui, settings: &mut Settings) {
+pub(super) fn settings_page_colors(ui: &mut egui::Ui, settings: &mut Settings) {
     let colors = &mut settings.colors;
     color_preset_selector(ui, colors);
     ui.add_space(10.0);
@@ -912,7 +912,7 @@ impl App {
         d
     }
 
-    fn current_settings(&self) -> Settings {
+    pub(super) fn current_settings(&self) -> Settings {
         let mut current = self.settings.clone();
         current.view = crate::settings::ViewDefaults::from_camera(&self.camera);
         current.behavior.pick_mode = self.pick_mode;
@@ -1776,7 +1776,7 @@ fn settings_interaction_options(
     ]);
 }
 
-fn settings_page_interactions(ui: &mut egui::Ui, s: &mut Settings) {
+pub(super) fn settings_page_interactions(ui: &mut egui::Ui, s: &mut Settings) {
     let mut params = s.reps.style_params(RepKind::Interactions);
     let before = params;
     if let RepParams::Interactions { settings } = &mut params {

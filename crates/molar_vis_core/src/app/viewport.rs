@@ -83,6 +83,12 @@ impl App {
             let (rect, response) =
                 ui.allocate_exact_size(available, egui::Sense::click_and_drag());
 
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_role(egui::accesskit::Role::Image);
+                node.set_label("Molecular viewport");
+                node.set_author_id("input");
+            });
+
             // VMD-style navigation:
             //   LMB = free 3D rotate · Shift+LMB = roll (screen-plane rotate)
             //   RMB = pan           · Shift+RMB = move scene along view Z (fixed front clip)

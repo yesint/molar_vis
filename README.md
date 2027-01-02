@@ -27,6 +27,9 @@ Python bindings combine the desktop viewer with MolAR's analysis tools, allowing
 changes to molecular coordinates to appear directly in the viewer. A JavaScript
 API provides programmatic control of the browser viewer.
 
+The [desktop agent mode](docs/AGENT.md) lets a script inspect and control
+the same window as the user. Start it with `molar_vis --agent tests/2lao.pdb`.
+
 ![molar_vis](https://raw.githubusercontent.com/yesint/molar_vis/main/docs/screenshot.png)
 
 ## Features

@@ -1041,6 +1041,7 @@ impl App {
                                         f32::INFINITY,
                                         rep.sel_error_span.clone(),
                                     );
+                                    control_info(&resp, "Selection", Some(&rep.sel_text), Some("select"));
                                     if resp.changed() {
                                         clear_sel_feedback(rep);
                                     }
@@ -1057,7 +1058,7 @@ impl App {
                                     // Per-rep hamburger: the less-frequent actions
                                     // (edit · rearrange · duplicate · save · delete) live here so
                                     // the row stays uncluttered; zoom stays inline.
-                                    ui.menu_button(icon::LIST, |ui| {
+                                    let menu = ui.menu_button(icon::LIST, |ui| {
                                         if ui.button(format!("{}  Label…", icon::TEXT_T)).clicked() {
                                             action = Some(RepAction::EditLabel(j));
                                             ui.close();
@@ -1106,20 +1107,18 @@ impl App {
                                     })
                                     .response
                                     .on_hover_text("Representation menu");
+                                    menu_info(&menu, Some("Representation menu"));
                                     // (Update-every-frame moved to Settings ▸ Traj.)
                                     // Frame this selection: unobstructed view (default)
                                     // or a plain zoom-to-fit (see the behavior setting).
-                                    if icon_button(
-                                        ui,
-                                        icon::MAGNIFYING_GLASS_PLUS,
-                                        if zoom_unobstructed {
-                                            "Unobstructed view of selection"
-                                        } else {
-                                            "Zoom to selection"
-                                        },
-                                    )
-                                    .clicked()
-                                    {
+                                    let label = if zoom_unobstructed {
+                                        "Unobstructed view of selection"
+                                    } else {
+                                        "Zoom to selection"
+                                    };
+                                    let zoom = icon_button(ui, icon::MAGNIFYING_GLASS_PLUS, label);
+                                    control_info(&zoom, label, None, Some("view"));
+                                    if zoom.clicked() {
                                         action = Some(RepAction::ZoomTo(j));
                                     }
                                 },
@@ -1148,11 +1147,11 @@ impl App {
                         // Never shows the persistent "selected" (blue) highlight —
                         // the ▸/▾ glyph already signals expanded/collapsed; passing
                         // `false` keeps just the hover feedback.
-                        if ui
+                        let expand = ui
                             .add_sized([row2_indent, dropdown_height(ui)], egui::Button::selectable(false, caret))
-                            .on_hover_text("Representation settings")
-                            .clicked()
-                        {
+                            .on_hover_text("Representation settings");
+                        control_info(&expand, "Representation settings", Some(if rep.params_open { "open" } else { "closed" }), Some("expand"));
+                        if expand.clicked() {
                             rep.params_open = !rep.params_open;
                         }
                         let picker_widths = representation_picker_widths(ui);
